@@ -41,6 +41,20 @@ class SharedWordsTest {
         assertTrue(session.progressFor(session.sources.last()).isEmpty())
     }
 
+    @Test fun progressMatchesGlossAndSpellingVariantsWithoutJoiningDifferentSenses() {
+        val extended = word.copy(alternatives = listOf("釹"), meanings = word.meanings + "женского пола")
+        val shorter = word.copy(meanings = listOf("женщина"))
+        val daughter = word.copy(meanings = listOf("дочь"))
+        val bridge = word.copy(meanings = listOf("женщина", "дочь"))
+        val otherTone = shorter.copy(numbered = "nü4")
+        val cards = listOf(word, extended, shorter, daughter, bridge, otherTone).map(SharedWords::identity)
+        val groups = SharedWords.progressIdentities(cards)
+        assertEquals(groups, SharedWords.progressIdentities(cards.reversed()))
+        assertEquals(groups[cards[0]], groups[cards[1]])
+        assertEquals(groups[cards[0]], groups[cards[2]])
+        for (i in 3..5) assertNotEquals(groups[cards[0]], groups[cards[i]])
+    }
+
     @Test fun laterManualAssessmentKeepsItsScheduleValidWhenAnotherCopyHasLaterReviewHistory() {
         val a = LearningEngine(); val b = LearningEngine()
         val task = Task(word.id, Skill.WRITING)

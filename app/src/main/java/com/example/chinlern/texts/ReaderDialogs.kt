@@ -22,8 +22,9 @@ import com.example.chinlern.Word
 import com.example.chinlern.WordDraft
 import com.example.chinlern.data.VocabularyReference
 import com.example.chinlern.dictionary.OfflineDictionary
+import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.withDragScrollbar
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 internal class ReaderDialogs(
     private val context: Activity,
@@ -103,6 +104,7 @@ internal class ReaderDialogs(
         body.append(toolbar)
         body.addView(ReadingUi.rule(context), LinearLayout.LayoutParams(-1, context.dp(1)).apply { topMargin = context.dp(12) })
         body.append(ReadingUi.button(context, "Добавить текст", primary = true) { sheet.dismiss(); edit(null) }, 16)
+        body.append(ReadingUi.button(context, "Импорт текста с переводом", action = { importHub(sheet::dismiss) }), 8)
         body.append(ReadingUi.button(context, "Повторение текстов", action = recall::dashboard), 8)
         val documents = library.documents()
         if (documents.isEmpty()) body.label("Пока нет сохранённых текстов.", 15f)
@@ -123,9 +125,109 @@ internal class ReaderDialogs(
         sheet.setContentView(NestedScrollView(context).apply {
             background = ReadingUi.sheetSurface(context)
             addView(body)
-        })
+        }.withDragScrollbar())
         sheet.behavior.maxHeight = context.resources.displayMetrics.heightPixels * 9 / 10
     }
+    private fun copy(label: String, value: String) {
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+            .setPrimaryClip(ClipData.newPlainText(label, value))
+    }
+
+    private fun importHub(imported: () -> Unit) {
+        lateinit var hub: androidx.appcompat.app.AlertDialog
+        val body = column()
+        body.label("Отправьте правила и китайский оригинал любой модели, затем вставьте её ответ.", 15f)
+        body.append(ReadingUi.button(context, "Правила для модели", primary = true) {
+            val prompt = ReadingUi.text(context, TextImport.prompt, 15f).apply {
+                setPadding(context.dp(24), context.dp(12), context.dp(24), context.dp(16))
+                setTextIsSelectable(true)
+            }
+            track(ScrollableDialogBuilder(context).setTitle("Правила для модели")
+                .setView(NestedScrollView(context).apply { addView(prompt) }.withDragScrollbar())
+                .setPositiveButton("Скопировать правила") { _, _ ->
+                    copy("Правила импорта текста Chinlern", TextImport.prompt)
+                    toast("Правила скопированы.")
+                }.setNegativeButton("Назад", null).show())
+        }, 12)
+        body.append(ReadingUi.button(context, "Вставить ответ модели") {
+            pasteText {
+                hub.dismiss()
+                imported()
+            }
+        }, 8)
+        hub = ScrollableDialogBuilder(context).setTitle("Импорт текста")
+            .setView(NestedScrollView(context).apply { addView(body) }.withDragScrollbar())
+            .setNegativeButton("Закрыть", null).show()
+        track(hub)
+    }
+
+    private fun pasteText(imported: () -> Unit) {
+        val body = column()
+        val input = com.google.android.material.textfield.TextInputEditText(context).apply {
+            hint = "Ответ модели (JSON)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 5
+            maxLines = 10
+            gravity = Gravity.TOP or Gravity.START
+        }
+        body.append(input.withDragScrollbar())
+        body.append(ReadingUi.button(context, "Вставить из буфера") {
+            val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip
+            val value = clipboard?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+            when {
+                value.isNullOrBlank() -> input.error = "Буфер пуст. Скопируйте ответ модели."
+                value.length > TextImport.MAX_INPUT_LENGTH -> input.error = "Ответ слишком длинный."
+                else -> input.setText(value)
+            }
+        }, 8)
+        val dialog = ScrollableDialogBuilder(context).setTitle("Вставить текст")
+            .setView(NestedScrollView(context).apply { addView(body) }.withDragScrollbar())
+            .setPositiveButton("Проверить", null).setNegativeButton("Назад", null).show()
+        dialog.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener {
+            try {
+                previewImport(TextImport.parse(input.text.toString())) {
+                    dialog.dismiss()
+                    imported()
+                }
+            } catch (error: IllegalArgumentException) {
+                input.error = error.message
+            }
+        }
+        track(dialog)
+    }
+
+    private fun previewImport(draft: TextImport.Draft, imported: () -> Unit) {
+        val body = column()
+        body.append(ReadingUi.title(context, draft.title, 20f))
+        if (draft.source.isNotBlank()) body.label(draft.source, 14f)
+        val preview = android.text.SpannableStringBuilder().apply {
+            var offset = 0
+            draft.sentences.forEach { sentence ->
+                append(draft.text, offset, sentence.end)
+                append('\n')
+                val start = length
+                append(sentence.translation)
+                setSpan(android.text.style.ForegroundColorSpan(WordCardUi.muted), start, length,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                append('\n')
+                offset = sentence.end
+            }
+            append(draft.text, offset, draft.text.length)
+        }
+        body.append(ReadingUi.text(context, "", 17f).apply { text = preview }, 12)
+        val dialog = ScrollableDialogBuilder(context).setTitle("Проверьте текст")
+            .setView(NestedScrollView(context).apply { addView(body) }.withDragScrollbar())
+            .setPositiveButton("Сохранить", null).setNegativeButton("Назад", null).show()
+        dialog.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener {
+            val document = library.importText(draft)
+            dialog.dismiss()
+            imported()
+            read(document)
+        }
+        track(dialog)
+    }
+
     private fun edit(previous: TextLibrary.Document?) {
         val body = column()
         fun input(hint: String, value: String, multiline: Boolean = false): EditText {
@@ -146,7 +248,7 @@ internal class ReaderDialogs(
                 } else setSingleLine(true)
             }
             field.addView(editor, -1, -2)
-            body.append(field, 10)
+            body.append(if (multiline) field.withDragScrollbar(target = editor) else field, 10)
             return editor
         }
         val title = input("Название текста", previous?.title.orEmpty())
@@ -179,8 +281,11 @@ internal class ReaderDialogs(
             showFormat()
         }
         if (previous != null) body.label("Изменения создадут новую версию. Сохранённые контексты останутся привязаны к прежнему тексту.", 14f)
-        val dialog = MaterialAlertDialogBuilder(context).setTitle(if (previous == null) "Новый текст" else "Изменить текст")
-            .setView(NestedScrollView(context).apply { addView(body) }).setPositiveButton("Сохранить", null)
+        if (previous?.sentenceTranslations?.isNotEmpty() == true) {
+            body.label("Если изменить оригинал, переводы предложений сохранятся в прежней версии.", 14f)
+        }
+        val dialog = ScrollableDialogBuilder(context).setTitle(if (previous == null) "Новый текст" else "Изменить текст")
+            .setView(NestedScrollView(context).apply { addView(body) }.withDragScrollbar()).setPositiveButton("Сохранить", null)
             .setNegativeButton("Отмена", null).create()
         dialog.setOnShowListener { dialog.getButton(-1).setOnClickListener {
             try {
@@ -201,12 +306,11 @@ internal class ReaderDialogs(
         action(context.getString(R.string.reader_learn_text)) { recall.learn(document) }
         action("Сохранённые контексты") { showContexts(document) }
         action("Копировать текст") {
-            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText(document.title, document.text))
+            copy(document.title, document.text)
         }
         action("Версии текста") {
             val revisions = library.revisions(document.id)
-            track(MaterialAlertDialogBuilder(context).setTitle("Версии текста")
+            track(ScrollableDialogBuilder(context).setTitle("Версии текста")
                 .setItems(revisions.map { "${it.revision}. ${it.title}" }.toTypedArray()) { _, index ->
                     read(revisions[index])
                 }.show())
@@ -216,7 +320,7 @@ internal class ReaderDialogs(
             edit(document)
         }
         action("Удалить текст") {
-            track(MaterialAlertDialogBuilder(context).setTitle("Удалить текст, его контексты и фрагменты для повторения?")
+            track(ScrollableDialogBuilder(context).setTitle("Удалить текст, его контексты и фрагменты для повторения?")
                 .setPositiveButton("Удалить") { _, _ -> screen?.close(); library.delete(document); library() }
                 .setNegativeButton("Отмена", null).show())
         }
@@ -241,7 +345,7 @@ internal class ReaderDialogs(
     private fun showContexts(document: TextLibrary.Document) {
         val contexts = library.savedContextLinks(document.id)
             .distinctBy { Triple(it.revision, it.start, it.end) }
-        val picker = MaterialAlertDialogBuilder(context).setTitle("Контексты текста")
+        val picker = ScrollableDialogBuilder(context).setTitle("Контексты текста")
         if (contexts.isEmpty()) picker.setMessage("Пока нет сохранённых контекстов.")
         else {
             val labels = contexts.map { entry ->
@@ -264,7 +368,7 @@ internal class ReaderDialogs(
     private fun addWord(selection: TextLibrary.Selection, prefill: WordDraft, finished: () -> Unit) {
         val packs = store.packNames
         val names = packs.map { (id, name) -> store.packLabel(id, name) }
-        track(MaterialAlertDialogBuilder(context).setTitle("Выберите набор")
+        track(ScrollableDialogBuilder(context).setTitle("Выберите набор")
             .setItems(names.toTypedArray()) { _, index ->
                 val id = packs[index].first
                 val name = names[index]
@@ -285,7 +389,7 @@ internal class ReaderDialogs(
                         store.addWordToPack(id, word, selection)
                         done("Слово добавлено · $name")
                     } else {
-                        track(MaterialAlertDialogBuilder(context).setTitle("Карточка уже есть в наборе")
+                        track(ScrollableDialogBuilder(context).setTitle("Карточка уже есть в наборе")
                             .setMessage("${duplicate.hanzi} · ${duplicate.pinyin}\n${duplicate.meanings.joinToString("; ")}\n$name")
                             .setPositiveButton("Сохранить контекст") { _, _ ->
                                 try {

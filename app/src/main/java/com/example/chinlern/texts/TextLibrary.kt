@@ -12,10 +12,13 @@ class TextLibrary(private val storage: SharedPreferences) {
     data class WordNote(val start: Int, val end: Int, val pinyin: String, val gloss: String = "") {
         internal val span get() = ReaderWords.Span(start, end)
     }
+    data class SentenceTranslation(val start: Int, val end: Int, val quote: String, val translation: String)
+
     data class Document(
         val id: String, val title: String, val text: String, val revision: Int, val source: String,
         val wordNotes: List<WordNote> = emptyList(), val translation: String = "",
-        internal val revisionId: String = ""
+        internal val revisionId: String = "",
+        val sentenceTranslations: List<SentenceTranslation> = emptyList()
     )
     internal data class ReadingStyle(val size: Int = 28, val spacing: Int = 6) {
         companion object {
@@ -39,6 +42,32 @@ class TextLibrary(private val storage: SharedPreferences) {
         internal const val KEY = "textLibraryV1"
         internal const val POSITION_PREFIX = "readerPosition:"
         internal const val PINYIN_PREFIX = "readerPinyin:"
+
+        internal fun decodeSentenceTranslations(row: JSONObject): List<SentenceTranslation> {
+            if (!row.has("sentenceTranslations")) return emptyList()
+            val rows = row.getJSONArray("sentenceTranslations")
+            return List(rows.length()) { index ->
+                val item = rows.getJSONArray(index)
+                SentenceTranslation(item.getInt(0), item.getInt(1), item.getString(2), item.getString(3))
+            }
+        }
+
+        internal fun validateSentenceTranslations(text: String, sentences: List<SentenceTranslation>) {
+            if (sentences.isEmpty()) return
+            val boundaries = BreakIterator.getCharacterInstance().apply { setText(text) }
+            var previousEnd = 0
+            require(sentences.all { sentence ->
+                val valid = sentence.start in previousEnd until text.length && sentence.end in (sentence.start + 1)..text.length &&
+                    sentence.quote.isNotBlank() && sentence.quote.length == sentence.end - sentence.start &&
+                    text.startsWith(sentence.quote, sentence.start) && boundaries.isBoundary(sentence.start) &&
+                    boundaries.isBoundary(sentence.end) && sentence.translation.isNotBlank()
+                previousEnd = sentence.end
+                valid
+            }) { "Переводы предложений не совпадают с оригиналом." }
+            require(sentences.sumOf { it.translation.length.toLong() } <= 20_000) {
+                "Переводы предложений должны содержать не более 20 000 символов."
+            }
+        }
 
         internal fun sentenceRange(text: String, start: Int, end: Int): ReaderWords.Span {
             val separators = "。！？!?\n"
@@ -120,8 +149,13 @@ class TextLibrary(private val storage: SharedPreferences) {
         return saveRevision(title, passage.text, source, previous, passage.notes, translation)
     }
 
+    internal fun importText(draft: TextImport.Draft): Document =
+        saveRevision(draft.title, draft.text, draft.source, null, emptyList(), "", draft.sentences)
+
     private fun saveRevision(title: String, text: String, source: String, previous: Document?,
-        notes: List<WordNote>, translation: String): Document {
+        notes: List<WordNote>, translation: String,
+        sentences: List<SentenceTranslation> = previous?.takeIf { it.text == text }?.sentenceTranslations.orEmpty()
+    ): Document {
         require(title.trim().length in 1..120) { "Введите название до 120 символов." }
         require(text.isNotBlank() && text.length <= 20000) { "Текст должен содержать от 1 до 20 000 символов." }
         require(source.length <= 1000) { "Источник слишком длинный." }
@@ -132,6 +166,7 @@ class TextLibrary(private val storage: SharedPreferences) {
                 "Пометки должны охватывать целые символы."
             }
         }
+        validateSentenceTranslations(text, sentences)
         val root = read(); val id = previous?.id ?: UUID.randomUUID().toString()
         val item = if (previous == null) JSONObject().put("revisions", JSONArray()).put("annotations", JSONArray()) else requireNotNull(root.optJSONObject(id)) { "Текст больше недоступен." }
         val revisions = item.getJSONArray("revisions")
@@ -140,6 +175,11 @@ class TextLibrary(private val storage: SharedPreferences) {
         val row = JSONObject().put("revision", revision).put("syncId", UUID.randomUUID().toString())
             .put("title", title.trim()).put("text", text).put("source", source)
         if (translation.isNotEmpty()) row.put("translation", translation)
+        if (sentences.isNotEmpty()) {
+            row.put("sentenceTranslations", JSONArray(sentences.map {
+                JSONArray(listOf(it.start, it.end, it.quote, it.translation))
+            }))
+        }
         if (notes.isNotEmpty()) {
             val values = JSONArray()
             val spans = JSONArray()
@@ -250,6 +290,7 @@ class TextLibrary(private val storage: SharedPreferences) {
             }
         }.orEmpty()
         return Document(id, row.getString("title"), row.getString("text"), row.getInt("revision"),
-            row.optString("source"), notes, row.optString("translation"), TextSync.revisionId(row))
+            row.optString("source"), notes, row.optString("translation"), TextSync.revisionId(row),
+            decodeSentenceTranslations(row))
     }
 }

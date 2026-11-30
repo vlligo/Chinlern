@@ -31,7 +31,8 @@ import com.example.chinlern.VocabularyLookup
 import com.example.chinlern.Word
 import com.example.chinlern.WordCardUi
 import com.example.chinlern.WordDetailsSheet
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.withDragScrollbar
 import com.google.android.material.textfield.TextInputEditText
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Future
@@ -123,7 +124,7 @@ internal class DictionaryScreen(
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         results.addHeaderView(status, null, false)
         results.adapter = resultAdapter
-        root.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(results.withDragScrollbar(), LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val frame = StudyLayout.centered(root, 720, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             setBackgroundColor(ContextCompat.getColor(context, R.color.chinlern_paper))
@@ -226,8 +227,11 @@ internal class DictionaryScreen(
         saved: DictionaryBookmarks.Reference? = null
     ) {
         var forms = seed.forms
+        val title = entryText("", 27f, selectable = true)
+        val savedWords = DetailUi.icon(context, R.drawable.ic_bookmark, "Закладки", action = ::showBookmarks)
+        val header = WordCardUi.titleRow(title, savedWords)
         val content = column().apply { setPadding(dp(20), dp(10), dp(20), dp(8)) }
-        val sheet = WordDetailsSheet.present(context, content).also(::track)
+        val sheet = WordDetailsSheet.present(context, header, content).also(::track)
         var definitions = seed.definitions
         var cards = seed.cards
         var reading = initialReading
@@ -237,13 +241,9 @@ internal class DictionaryScreen(
         fun render() {
             content.removeAllViews()
             val alternatives = cards.flatMap { it.word.writtenForms }.filterNot { it in forms.values }.distinct()
-            val title = entryText((forms.values + alternatives).joinToString(" / "), 27f, selectable = true)
-            if (reading.isNotBlank()) {
-                val pronunciation = DetailUi.icon(context, R.drawable.ic_speaker, "Слушать") {
-                    play(Word("", primary, Pinyin.marked(reading), reading, emptyList(), emptyList(), ""))
-                }
-                content.addView(WordCardUi.titleRow(title, pronunciation))
-            } else content.addView(title)
+            title.text = forms.values.joinToString(" / ")
+            savedWords.visibility = if (!dialog.isShowing && bookmarks.all().isNotEmpty()) View.VISIBLE else View.GONE
+            if (alternatives.isNotEmpty()) content.label(alternatives.joinToString(" / "), 23f, selectable = true)
             val readings = (cards.map { it.word.dictionaryReading() } + definitions.map { it.entry.pinyin })
                 .distinctBy(::dictionaryReadingKey)
             val key = dictionaryReadingKey(reading)
@@ -258,10 +258,16 @@ internal class DictionaryScreen(
                 val sameForms = it.forms == forms.values || it.forms == seed.forms.values
                 sameForms && dictionaryReadingKey(it.pinyin) == key
             }
-            content.label(readingLabel(reading), 21f, selectable = true)
+            val readingText = entryText(readingLabel(reading), 21f, selectable = true)
+            if (reading.isNotBlank()) {
+                val pronunciation = DetailUi.icon(context, R.drawable.ic_speaker, "Слушать") {
+                    play(Word("", primary, Pinyin.marked(reading), reading, emptyList(), emptyList(), ""))
+                }
+                content.addView(WordCardUi.titleRow(readingText, pronunciation, Gravity.CENTER_VERTICAL))
+            } else content.addView(readingText)
             if (!loading && (readings.size > 1 || (readings.isNotEmpty() && readings.none { dictionaryReadingKey(it) == key }))) {
                 content.action("Выбрать чтение") {
-                    track(MaterialAlertDialogBuilder(context).setTitle("Выберите чтение")
+                    track(ScrollableDialogBuilder(context).setTitle("Выберите чтение")
                         .setSingleChoiceItems(readings.map(::readingLabel).toTypedArray(),
                             readings.indexOfFirst { dictionaryReadingKey(it) == key }) { picker, index ->
                             reading = readings[index]
@@ -301,7 +307,7 @@ internal class DictionaryScreen(
                     }
                 }
                 if (senses.size == 1) edit(0)
-                else track(MaterialAlertDialogBuilder(context).setTitle("Выберите значение")
+                else track(ScrollableDialogBuilder(context).setTitle("Выберите значение")
                     .setItems(senses.map { (meaning, definition) ->
                         if (definition in unassigned) "$meaning · ${readingLabel("")}" else meaning
                     }.toTypedArray()) { _, index -> edit(index) }
@@ -312,9 +318,6 @@ internal class DictionaryScreen(
                     try { bookmarks.toggle(bookmark); render() }
                     catch (error: Exception) { toast(error.message ?: "Не удалось изменить закладку.") }
                 }
-            }
-            if (!dialog.isShowing && bookmarks.all().isNotEmpty()) {
-                content.addView(DetailUi.icon(context, R.drawable.ic_bookmark, "Закладки", action = ::showBookmarks), dp(48), dp(48))
             }
             content.action("Копировать слово") {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Словарь", primary))
@@ -352,7 +355,7 @@ internal class DictionaryScreen(
 
     private fun showBookmarks() {
         val saved = bookmarks.all()
-        val picker = MaterialAlertDialogBuilder(context).setTitle("Закладки").setNegativeButton("Закрыть", null)
+        val picker = ScrollableDialogBuilder(context).setTitle("Закладки").setNegativeButton("Закрыть", null)
         if (saved.isEmpty()) picker.setMessage("Сохраните нужное чтение из словарной статьи.")
         else picker.setItems(saved.map {
             "${it.forms.joinToString(" / ")} · ${readingLabel(it.pinyin)}\n${it.source.label}"
@@ -370,12 +373,12 @@ internal class DictionaryScreen(
         dictionaries.values.forEach { dictionary ->
             val name = if (dictionary.source == OfflineDictionary.Source.CEDICT) "О словаре CC-CEDICT" else "О Викисловаре"
             actions.add(name to {
-                track(MaterialAlertDialogBuilder(context).setTitle("${dictionary.source.label} · CC BY-SA 4.0")
+                track(ScrollableDialogBuilder(context).setTitle("${dictionary.source.label} · CC BY-SA 4.0")
                     .setMessage(dictionary.notice() + "\n\n" + dictionary.license())
                     .setPositiveButton("Закрыть", null).show())
             })
         }
-        track(MaterialAlertDialogBuilder(context).setItems(actions.map { it.first }.toTypedArray()) { _, index ->
+        track(ScrollableDialogBuilder(context).setItems(actions.map { it.first }.toTypedArray()) { _, index ->
             actions[index].second()
         }.show())
     }
@@ -383,8 +386,8 @@ internal class DictionaryScreen(
     private fun chooseSources() {
         val sources = listOf(null) + dictionaries.keys
         val body = column().apply { setPadding(dp(18), 0, dp(18), dp(8)) }
-        val picker = MaterialAlertDialogBuilder(context).setTitle("Источники словаря")
-            .setView(NestedScrollView(context).apply { addView(body) })
+        val picker = ScrollableDialogBuilder(context).setTitle("Источники словаря")
+            .setView(NestedScrollView(context).apply { addView(body) }.withDragScrollbar())
             .setNegativeButton("Отмена", null).create()
         sources.forEach { source ->
             body.addView(android.widget.RadioButton(context).apply {

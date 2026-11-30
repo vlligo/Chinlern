@@ -3,12 +3,50 @@ package com.example.chinlern
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.chinlern.data.ProfileStorage
 import com.example.chinlern.data.VocabularyReference
+import com.example.chinlern.texts.TextImport
 import com.example.chinlern.texts.TextLibrary
+import com.example.chinlern.texts.TextSync
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
 
 class TextLibraryTest {
+    @Test fun importedSentenceTranslationsFollowQuotedSpansThroughSyncAndEdits() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val profile = "reader-translated-" + UUID.randomUUID()
+        val storage = ProfileStorage.open(context, profile)
+        val peer = ProfileStorage.open(context, "$profile-peer")
+        val library = TextLibrary(storage)
+        val input = """
+            ```json
+            {"title":"Repeated sentence","text":" 𠮷。\n𠮷。 ","sentences":[
+                {"text":"𠮷。","translation":"Первый."},
+                {"text":"𠮷。","translation":"Второй."}
+            ]}
+            ```
+        """.trimIndent()
+        val imported = library.importText(TextImport.parse(input))
+        assertEquals(" 𠮷。\n𠮷。 ", imported.text)
+        assertEquals(listOf(1, 5), imported.sentenceTranslations.map { it.start })
+        assertEquals(listOf("Первый.", "Второй."), imported.sentenceTranslations.map { it.translation })
+        assertThrows(IllegalArgumentException::class.java) {
+            TextImport.parse(input.replaceFirst("""{"text":"𠮷。","translation":"Первый."}""", """{"text":"吉。","translation":"Первый."}"""))
+        }
+        val renamed = library.save("Renamed", imported.text, previous = imported)
+        assertEquals(imported.sentenceTranslations, renamed.sentenceTranslations)
+        val revised = library.save("Edited", "吉。", previous = renamed)
+        assertTrue(revised.sentenceTranslations.isEmpty())
+
+        val snapshot = TextSync.snapshot(storage)
+        TextSync.validate(snapshot)
+        assertTrue(TextSync.snapshot(peer).isEmpty())
+        val editor = peer.edit()
+        TextSync.stage(editor, emptySet(), snapshot)
+        assertTrue(editor.commit())
+        assertEquals(listOf(imported, renamed, revised), TextLibrary(peer).revisions(imported.id))
+        assertEquals(snapshot, TextSync.snapshot(peer))
+    }
+
     @Test fun readingPositionsAndTypographyAreProfileLocalAndPositionsFollowRevisions() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val profile = "reader-position-" + UUID.randomUUID()

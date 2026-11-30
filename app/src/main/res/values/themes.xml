@@ -17,4 +17,11 @@
     <style name="Theme.Chinlern.Starting" parent="Theme.Chinlern.LaunchPalette">
         <item name="android:windowBackground">@drawable/launch_background</item>
     </style>
+    <style name="ThemeOverlay.Chinlern.ReaderMenu" parent="">
+        <item name="popupMenuStyle">@style/Widget.Chinlern.ReaderMenu</item>
+    </style>
+    <style name="Widget.Chinlern.ReaderMenu" parent="Widget.AppCompat.PopupMenu">
+        <item name="android:popupBackground">@drawable/reader_popup_surface</item>
+        <item name="android:popupElevation">8dp</item>
+    </style>
 </resources>

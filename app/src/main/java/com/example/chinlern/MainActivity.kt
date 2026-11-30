@@ -9,18 +9,20 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.StyleSpan
 import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.View
@@ -54,7 +56,6 @@ import com.example.chinlern.dictionary.Pinyin
 import com.example.chinlern.texts.ReaderDialogs
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationBarView
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.progressindicator.LinearProgressIndicator
@@ -79,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         listOf(OfflineDictionary.Source.RU_WIKTIONARY, OfflineDictionary.Source.CEDICT).map { OfflineDictionary(this, it) }
     }
     private var cancelLibrarySearch: (() -> Unit)? = null
+    private val librarySearchInputTag = Any()
     private val auth by lazy { FirebaseAuth.getInstance() }
     private var cloud: CloudSync? = null
     private var profileUid: String? = null
@@ -102,7 +104,10 @@ class MainActivity : AppCompatActivity() {
     private var sectionList: ListView? = null
     private val listScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
     private var sectionScrollState = ViewPager.SCROLL_STATE_IDLE
-    private var sectionRefreshPending = false
+    private val staleSections = mutableSetOf<String>()
+    private var sectionSavePending = false
+    private val sectionWork = Runnable { runSectionWork() }
+    private val sectionQuietDelay = 160L
     private val railItems = mutableMapOf<String, MaterialButton>()
     private val pageScrollPositions = mutableMapOf<String, Int>()
     private val navigationRoutes = listOf("learn", "words", "stats", "settings")
@@ -118,7 +123,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun handleOnBackCancelled() {
             backMotion.cancel()
-            if (sectionRefreshPending) postSectionRefresh()
+            scheduleSectionWork(220)
         }
 
         override fun handleOnBackPressed() {
@@ -132,7 +137,7 @@ class MainActivity : AppCompatActivity() {
                 render()
             }
             backMotion.enter(pageFrame)
-            if (sectionRefreshPending) postSectionRefresh()
+            scheduleSectionWork(240)
         }
     }
     private lateinit var content: LinearLayout
@@ -156,7 +161,6 @@ class MainActivity : AppCompatActivity() {
     private val orange = Color.rgb(152, 83, 36)
     private val red by lazy { getColor(R.color.chinlern_red) }
     private val gold by lazy { getColor(R.color.chinlern_gold) }
-    private val blush by lazy { getColor(R.color.chinlern_blush) }
     private val importFile = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) readPackFiles(uris.distinct())
     }
@@ -200,8 +204,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (errors.isNotEmpty()) box.add(label("Не удалось прочитать:\n${errors.joinToString("\n\n")}", 14f, red).apply { setTextIsSelectable(true) }, 12)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Проверьте наборы")
-            .setView(ScrollView(this).apply { addView(box) }).setNegativeButton("Отмена", null)
+        val dialog = ScrollableDialogBuilder(this).setTitle("Проверьте наборы")
+            .setView(ScrollView(this).apply { addView(box) }.withDragScrollbar()).setNegativeButton("Отмена", null)
             .setPositiveButton("Создать выбранные", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = items.isNotEmpty()
@@ -263,7 +267,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val owner = profileUid
             val preview = store.previewBackup(data)
-            MaterialAlertDialogBuilder(this).setTitle("Объединить данные?")
+            ScrollableDialogBuilder(this).setTitle("Объединить данные?")
                 .setMessage("Новых наборов: ${preview.added}. Дополнений: ${preview.updated}. Отдельных версий: ${preview.conflicts}.\n\nВерсии карточек из файла сохраняются отдельными наборами. У одинаковых карточек прогресс общий: используется последнее расписание повторений, счётчики попыток не складываются. Повторный импорт того же файла не удваивает результаты.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Объединить") { _, _ ->
@@ -326,11 +330,17 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onPause() {
         backMotion.reset()
+        if (::pageHost.isInitialized) pageHost.removeCallbacks(sectionWork)
+        sectionSavePending = false
         readerDialogs?.savePosition()
         pendingListening?.let { window.decorView.removeCallbacks(it) }; pendingListening = null
         // Hanping briefly opens an external activity. Do not replay again on its return.
         if (::store.isInitialized && store.audioProvider != "hanping") lastListeningPrompt = null
         super.onPause(); if (::store.isInitialized) store.save(); cloud?.sync(); if (::voice.isInitialized) voice.stop()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::pageHost.isInitialized) scheduleSectionWork()
     }
     override fun onSaveInstanceState(outState: Bundle) {
         if (libraryCardFilter.isNotEmpty()) {
@@ -405,6 +415,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun bg(color: Int, radius: Int = 20) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun floatingBarBackground() = bg(ColorUtils.setAlphaComponent(Color.WHITE, 235), 24).apply {
+        setStroke(dp(1), Color.rgb(231, 224, 209))
+    }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private fun LinearLayout.add(view: View, top: Int = 0, height: Int = -2) { addView(view, LinearLayout.LayoutParams(-1, if (height >= 0) dp(height) else height).apply { topMargin = dp(top) }) }
@@ -412,9 +425,8 @@ class MainActivity : AppCompatActivity() {
         text = value; textSize = size; setTextColor(color); if (bold) setTypeface(typeface, Typeface.BOLD)
         setLineSpacing(dp(3).toFloat(), 1f)
     }
-    private fun heading(value: String, subtitle: String = "") {
+    private fun heading(value: String) {
         content.add(label(value, 30f, ink, true), 4)
-        if (subtitle.isNotBlank()) content.add(label(subtitle, 15f, muted), 8)
     }
     private fun button(title: String, primary: Boolean = false, action: () -> Unit) = MaterialButton(this).apply {
         text = title; isAllCaps = false; setSingleLine(false); maxLines = Int.MAX_VALUE; minWidth = 0; ellipsize = null; textSize = 16f; cornerRadius = dp(14); minHeight = dp(52)
@@ -466,8 +478,10 @@ class MainActivity : AppCompatActivity() {
         if (store.route == "quiz" || route !in navigationRoutes) {
             store.route = route; render(); return
         }
-        val motion = android.os.Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()
-        pageHost.setCurrentItem(navigationRoutes.indexOf(route), motion)
+        val position = navigationRoutes.indexOf(route)
+        val adjacent = kotlin.math.abs(pageHost.currentItem - position) == 1
+        val motion = adjacent && (android.os.Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled())
+        pageHost.setCurrentItem(position, motion)
     }
 
     private fun captureSection() = SectionPage(pageFrame, pageScroll, pageHolder, content, sectionList, syncStatusLabel)
@@ -475,7 +489,7 @@ class MainActivity : AppCompatActivity() {
     private fun useSection(page: SectionPage) {
         pageFrame = page.frame; pageScroll = page.scroll; pageHolder = page.holder
         content = page.content; sectionList = page.list; syncStatusLabel = page.syncLabel
-        syncStatusLabel?.text = syncStatus
+        syncStatusLabel?.let { if (it.text != syncStatus) it.text = syncStatus }
     }
 
     private fun rememberSectionScroll(route: String) {
@@ -484,7 +498,7 @@ class MainActivity : AppCompatActivity() {
         else list.getChildAt(0)?.let { listScrollPositions[route] = list.firstVisiblePosition to (it.top - list.paddingTop) }
     }
 
-    private fun createSection(route: String): SectionPage {
+    private fun createSection(frame: FrameLayout? = null): SectionPage {
         val active = captureSection()
         try {
             pageScroll = ScrollView(this).apply {
@@ -498,7 +512,11 @@ class MainActivity : AppCompatActivity() {
             content = column()
             pageHolder.addView(content, LinearLayout.LayoutParams(if (contentWidthDp >= 1040) dp(1040) else -1, -2))
             pageScroll.addView(pageHolder)
-            pageFrame = sectionFrame(pageScroll)
+            val scroll = pageScroll
+            pageFrame = frame?.apply {
+                removeAllViews()
+                addView(scroll.withDragScrollbar(bottomInset = { scroll.paddingBottom }), FrameLayout.LayoutParams(-1, -1))
+            } ?: sectionFrame(scroll)
             sectionList = null; syncStatusLabel = null
             // ViewPager lays out all its pages in the destination's first frame.
             // Offscreen pages get only a light shell until explicitly prepared.
@@ -508,49 +526,63 @@ class MainActivity : AppCompatActivity() {
 
     private fun prepareSection(route: String) {
         if (route !in navigationRoutes) return
-        val page = sectionPages.getOrPut(route) { createSection(route) }
-        if (page.ready) return
+        val page = sectionPages.getOrPut(route) { createSection() }
+        val stale = route in staleSections
+        if (page.ready && !stale) return
         val active = captureSection()
         val prepared = try {
-            useSection(page)
+            if (stale && store.route == route) rememberSectionScroll(route)
+            useSection(if (stale && page.ready) createSection(page.frame) else page)
             renderDestination(route)
             val scroll = pageScroll
-            scroll.post { scroll.scrollTo(0, pageScrollPositions[route] ?: 0) }
+            if (sectionList == null) scroll.doOnPreDraw { scroll.scrollTo(0, pageScrollPositions[route] ?: 0) }
             captureSection()
         } finally { useSection(active) }
+        staleSections.remove(route)
         sectionPages[route] = prepared
         if (store.route == route) useSection(prepared)
     }
 
-    private fun warmSectionsAfterDraw() {
+    private fun scheduleSectionWork(delay: Long = sectionQuietDelay) {
+        if (store.route !in navigationRoutes) return
+        pageHost.removeCallbacks(sectionWork)
+        pageHost.postDelayed(sectionWork, delay)
+    }
+
+    private fun runSectionWork() {
         val host = pageHost
-        // Let the destination and its entrance animation finish before preparing
-        // other screens. Each screen gets its own turn, rather than one long layout.
-        fun warmNext() {
-            if (host !== pageHost || store.route == "quiz" || isDestroyed || !host.isAttachedToWindow) return
-            if (sectionScrollState != ViewPager.SCROLL_STATE_IDLE || backMotion.inProgress) {
-                host.postDelayed({ warmNext() }, 64)
-                return
-            }
-            val route = navigationRoutes.sortedBy { kotlin.math.abs(navigationRoutes.indexOf(it) - host.currentItem) }
-                .firstOrNull { sectionPages[it]?.ready == false } ?: return
-            prepareSection(route)
-            host.postDelayed({ warmNext() }, 48)
+        if (!host.isAttachedToWindow || !host.hasWindowFocus() || isDestroyed || store.route !in navigationRoutes) return
+        val quietFor = SystemClock.uptimeMillis() - host.lastMotionAt
+        if (host.touchInProgress || sectionScrollState != ViewPager.SCROLL_STATE_IDLE ||
+            backMotion.inProgress || quietFor < sectionQuietDelay) {
+            scheduleSectionWork()
+            return
         }
-        host.doOnPreDraw { host.postDelayed({ warmNext() }, 260) }
+        if (sectionSavePending) {
+            // ProfileStorage commits synchronously. Save the latest tab once gestures settle.
+            sectionSavePending = false
+            store.saveScreen()
+        } else {
+            val route = navigationRoutes.withIndex()
+                .filter { (_, route) -> sectionPages[route]?.ready == false || route in staleSections }
+                .minByOrNull { (position, _) -> kotlin.math.abs(position - host.currentItem) }?.value ?: return
+            prepareSection(route)
+        }
+        scheduleSectionWork()
     }
 
     private fun sectionFrame(scroll: ScrollView) = FrameLayout(this).apply {
         // Landing on a page must not focus its search field and pull the list back to its header.
         isFocusableInTouchMode = true
         descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
-        addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        addView(scroll.withDragScrollbar(bottomInset = { scroll.paddingBottom }), FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun installSectionPager() {
         val initialRoute = store.route
         sectionScrollState = ViewPager.SCROLL_STATE_IDLE
-        sectionRefreshPending = false
+        sectionSavePending = false
+        staleSections.clear()
         sectionPages.clear()
         sectionPages[initialRoute] = captureSection()
         pageHost.pagingEnabled = initialRoute in navigationRoutes
@@ -562,21 +594,20 @@ class MainActivity : AppCompatActivity() {
             override fun isViewFromObject(view: View, item: Any) = view === item
             override fun instantiateItem(container: ViewGroup, position: Int): Any {
                 val route = if (initialRoute == "quiz") initialRoute else navigationRoutes[position]
-                val page = sectionPages.getOrPut(route) { createSection(route) }
+                val page = sectionPages.getOrPut(route) { createSection() }
                 container.addView(page.frame)
                 return page.frame
             }
             override fun destroyItem(container: ViewGroup, position: Int, item: Any) {
                 container.removeView(item as View)
             }
-            override fun getItemPosition(item: Any) = if (sectionPages.values.any { it.frame === item }) POSITION_UNCHANGED else POSITION_NONE
         }
         pageHost.setCurrentItem(navigationRoutes.indexOf(initialRoute).coerceAtLeast(0), false)
         pageHost.preparePageForDrag = { position -> navigationRoutes.getOrNull(position)?.let(::prepareSection) }
         pageHost.addOnPageChangeListener(object : ViewPager.SimpleOnPageChangeListener() {
             override fun onPageScrollStateChanged(state: Int) {
                 sectionScrollState = state
-                if (state == ViewPager.SCROLL_STATE_IDLE && sectionRefreshPending) postSectionRefresh()
+                if (state == ViewPager.SCROLL_STATE_IDLE) scheduleSectionWork()
             }
 
             override fun onPageSelected(position: Int) {
@@ -589,53 +620,43 @@ class MainActivity : AppCompatActivity() {
                 store.route = route
                 backMotion.reset()
                 backCallback.isEnabled = route != "learn"
-                store.saveScreen()
+                sectionSavePending = true
+                scheduleSectionWork()
                 answerInput = null; audioNotice = null
                 bottomNavigation?.let { if (it.selectedItemId != position + 1) it.selectedItemId = position + 1 }
                 railItems.forEach { (destination, item) ->
                     val selected = destination == route
-                    item.isSelected = selected
-                    item.setTypeface(item.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                    item.setTextColor(if (selected) red else muted)
+                    if (item.isSelected != selected) {
+                        item.isSelected = selected
+                        item.setTypeface(item.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                        item.setTextColor(if (selected) red else muted)
+                    }
                 }
-                selectionLabel?.text = "${if (route == "settings") store.selected.size else store.selectedStudyWords.size} слов"
+                selectionLabel?.let { label ->
+                    val count = if (route == "settings") store.selected.size else store.selectedStudyWords.size
+                    val text = "$count слов"
+                    if (label.text != text) label.text = text
+                }
             }
         })
-        if (initialRoute != "quiz") warmSectionsAfterDraw()
+        if (initialRoute != "quiz") pageHost.doOnPreDraw { scheduleSectionWork(260) }
     }
 
     private fun refreshAdjacentSections() {
-        if (sectionRefreshPending) return
-        sectionRefreshPending = true
-        postSectionRefresh()
-    }
-
-    private fun postSectionRefresh() {
-        val host = pageHost
-        host.post {
-            if (host !== pageHost || !sectionRefreshPending || sectionScrollState != ViewPager.SCROLL_STATE_IDLE || backMotion.inProgress) return@post
-            sectionRefreshPending = false
-            // Only Practice and Progress display data changed by a word checkbox.
-            val active = store.route
-            if (active == "learn" || active == "stats") rememberSectionScroll(active)
-            sectionPages.remove("learn")
-            sectionPages.remove("stats")
-            host.adapter?.notifyDataSetChanged()
-            prepareSection(active)
-            sectionPages[active]?.let(::useSection)
-            warmSectionsAfterDraw()
-        }
+        staleSections.add("learn")
+        staleSections.add("stats")
+        scheduleSectionWork()
     }
 
     private fun renderDestination(route: String = store.route) {
         when (route) { "quiz" -> quiz(); "words" -> library(); "stats" -> stats(); "settings" -> settings(); else -> dashboard() }
     }
 
-    private fun installSectionList(route: String, adapter: BaseAdapter, footer: View? = null, searchBar: View? = null) {
+    private fun installSectionList(route: String, adapter: BaseAdapter, searchBar: View? = null) {
         // The header and cards share one bounded scrolling surface. Offscreen rows are recycled.
         pageHolder.removeView(content)
-        pageScroll.visibility = View.GONE
-        val list = ListView(this).apply {
+        (pageScroll.parent as View).visibility = View.GONE
+        val list = ScrollbarListView(this).apply {
             divider = null; dividerHeight = 0
             clipToPadding = false
             val side = dp(if (tablet) 24 else 18)
@@ -643,28 +664,63 @@ class MainActivity : AppCompatActivity() {
             addHeaderView(FrameLayout(this@MainActivity).apply {
                 addView(content, FrameLayout.LayoutParams(-1, -2))
             }, null, false)
-            footer?.let { addFooterView(it, null, false) }
             this.adapter = adapter
         }
         sectionList = list
-        val listContent = if (searchBar == null) list else column().apply {
-            addView(searchBar, LinearLayout.LayoutParams(-1, -2))
-            addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun restoreListPosition(row: Int, top: Int) {
+            list.setSelectionFromTop(row.coerceAtMost(list.count - 1), top)
+        }
+        val savedPosition = listScrollPositions[route]
+        val sectionScroll = pageScroll
+        val backdrop = searchBar?.let { FloatingBarBackdrop(list, atTop = true) }
+        val listWithScrollbar = (backdrop ?: list).withDragScrollbar(
+            target = list,
+            bottomInset = { sectionScroll.paddingBottom },
+            topInset = { if (searchBar == null) 0 else list.paddingTop }
+        )
+        val listContent = if (searchBar == null || backdrop == null) listWithScrollbar else object : FrameLayout(this) {
+            private var restorePosition = true
+
+            init {
+                addView(listWithScrollbar, LayoutParams(-1, -1))
+                addView(searchBar, LayoutParams(-1, -2, Gravity.TOP).apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(12)
+                    topMargin = dp(6)
+                })
+            }
+
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // Reserve room for the first row while letting it scroll under the search bar.
+                measureChildWithMargins(searchBar, widthMeasureSpec, 0, heightMeasureSpec, 0)
+                val clearance = searchBar.measuredHeight + dp(12)
+                if (list.paddingTop != clearance) {
+                    list.setPadding(list.paddingLeft, clearance, list.paddingRight, list.paddingBottom)
+                }
+                backdrop.fadeDepth = clearance + dp(8)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                if (restorePosition && savedPosition != null) {
+                    // ListView resolves the scroll offset against its latest measured padding.
+                    restorePosition = false
+                    restoreListPosition(savedPosition.first, savedPosition.second)
+                }
+            }
         }
         pageFrame.addView(listContent, FrameLayout.LayoutParams(
             if (contentWidthDp >= 1040) dp(1088) else -1, -1, Gravity.CENTER_HORIZONTAL))
-        // In non-touch mode ListView otherwise skips the non-selectable header,
-        // hiding search/reader actions completely when large fonts make it tall.
+        // Land on the header even when its controls make it taller than the viewport.
         list.requestFocusFromTouch()
-        val (row, top) = listScrollPositions[route] ?: (0 to 0)
-        list.setSelectionFromTop(row.coerceAtMost(list.count - 1), top)
+        if (searchBar == null) restoreListPosition(savedPosition?.first ?: 0, savedPosition?.second ?: 0)
     }
 
-    private fun render() {
+    private fun render() = renderPage()
+
+    private fun renderPage(answerSaved: Boolean = false) {
         backMotion.reset()
+        if (::pageHost.isInitialized) pageHost.removeCallbacks(sectionWork)
         // At the root Android owns Back, including its back-to-home animation.
         backCallback.isEnabled = store.route != "learn"
-        store.saveScreen()
+        if (!answerSaved) store.saveScreen()
         if (store.route != "quiz") { lastListeningPrompt = null; voice.stop() }
         answerInput = null; audioNotice = null; syncStatusLabel = null
         if (store.route == "quiz" && "quiz" in sectionPages) {
@@ -676,7 +732,7 @@ class MainActivity : AppCompatActivity() {
             quizDock.scrollTo(0, 0)
             pageScroll.scrollTo(0, 0)
             selectionLabel?.text = "${store.studyWords.size} слов"
-            quiz()
+            quiz(answerSaved)
             scheduleListeningAudio()
             ViewCompat.requestApplyInsets(pageFrame.rootView)
             return
@@ -692,6 +748,7 @@ class MainActivity : AppCompatActivity() {
         contentWidthDp = (windowWidth - (if (showRail) railWidth else 0) - (if (tablet) 48 else 36) - 16).coerceAtLeast(240).coerceAtMost(1040)
         wideContent = contentWidthDp >= 720 && resources.configuration.fontScale <= 1.3f
         val root = column().apply { setBackgroundColor(paper) }
+        var navigationBackdrop: FloatingBarBackdrop? = null
         keyboardQuestion = column().apply {
             visibility = View.GONE
             setPadding(dp(18), dp(8), dp(18), dp(8))
@@ -713,13 +770,17 @@ class MainActivity : AppCompatActivity() {
                 v.findViewWithTag<View>("quizSessionBar")?.visibility = if (keyboard.bottom > 0) View.GONE else View.VISIBLE
             }
             val typing = keyboard.bottom > 0
+            v.findViewWithTag<TextInputEditText>(librarySearchInputTag)?.isCursorVisible =
+                insets.isVisible(WindowInsetsCompat.Type.ime())
             header.visibility = if ((store.route == "quiz" && (!tablet || typing)) ||
                 (typing && config.screenHeightDp < 480)) View.GONE else View.VISIBLE
             bottomNavigation?.let { nav ->
                 val visibility = if (typing) View.GONE else View.VISIBLE
                 if (nav.visibility != visibility) {
                     nav.visibility = visibility
-                    setNavigationClearance(if (typing) 0 else nav.height + dp(16))
+                    val clearance = if (typing) 0 else nav.height + dp(12)
+                    setNavigationClearance(clearance)
+                    navigationBackdrop?.fadeDepth = if (typing) 0 else clearance + dp(8)
                 }
             }
             keyboardQuestion.visibility = if (tablet && store.route == "quiz" && keyboard.bottom > 0 && keyboardQuestion.childCount > 0) View.VISIBLE else View.GONE
@@ -755,9 +816,8 @@ class MainActivity : AppCompatActivity() {
             }
             body.addView(ScrollView(this).apply {
                 isFillViewport = true
-                isVerticalScrollBarEnabled = false
                 addView(rail)
-            }, LinearLayout.LayoutParams(dp(railWidth), -1))
+            }.withDragScrollbar(), LinearLayout.LayoutParams(dp(railWidth), -1))
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false; tag = "questionScroll" }
         pageScroll = scroll
@@ -788,17 +848,24 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.WHITE)
             elevation = dp(4).toFloat()
         }
-        workspace.add(quizDock)
+        workspace.add(quizDock.withDragScrollbar())
         body.addView(workspace, LinearLayout.LayoutParams(0, -1, 1f))
         val bodyLayer = FrameLayout(this)
-        bodyLayer.addView(body, FrameLayout.LayoutParams(-1, -1))
+        val showBottomNavigation = !tablet && store.route != "quiz"
+        navigationBackdrop = if (showBottomNavigation) FloatingBarBackdrop(body, atTop = false) else null
+        bodyLayer.addView(navigationBackdrop ?: body, FrameLayout.LayoutParams(-1, -1))
         root.addView(bodyLayer, LinearLayout.LayoutParams(-1, 0, 1f))
         bottomNavigation = null
-        if (!tablet && store.route != "quiz") {
+        if (showBottomNavigation) {
             val nav = BottomNavigationView(this).apply {
-                background = bg(Color.WHITE, 28).apply { setStroke(dp(1), Color.rgb(231, 224, 209)) }
+                background = floatingBarBackground()
                 clipToOutline = true
                 elevation = dp(3).toFloat()
+                minimumHeight = dp(48)
+                setPadding(dp(6), dp(2), dp(6), dp(6))
+                itemIconSize = dp(22)
+                itemPaddingTop = dp(7)
+                itemPaddingBottom = dp(4)
                 labelVisibilityMode = NavigationBarView.LABEL_VISIBILITY_LABELED
                 isItemActiveIndicatorEnabled = false
                 itemRippleColor = null
@@ -825,11 +892,15 @@ class MainActivity : AppCompatActivity() {
             bottomNavigation = nav
             bodyLayer.addView(nav, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
                 marginStart = dp(12); marginEnd = dp(12)
-                topMargin = dp(8); bottomMargin = dp(8)
+                topMargin = dp(6); bottomMargin = dp(6)
             })
             // Draw the page behind the dock, but allow its last item to scroll clear of it.
             nav.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-                if (nav.visibility == View.VISIBLE) setNavigationClearance(bottom - top + dp(16))
+                if (nav.visibility == View.VISIBLE) {
+                    val clearance = bottom - top + dp(12)
+                    setNavigationClearance(clearance)
+                    navigationBackdrop?.fadeDepth = clearance + dp(8)
+                }
             }
         }
         setContentView(root)
@@ -859,9 +930,7 @@ class MainActivity : AppCompatActivity() {
         add(label("Серия: ${summary.streak} дн. · Лучшая: ${summary.best} дн.", 20f, ink, true), 16)
         if (summary.incompleteHistory) add(label("Серии рассчитаны по сохранившимся датам занятий.", 13f, muted), 6)
         val today = summary.days[StudyActivity.date(System.currentTimeMillis())]?.answers ?: 0
-        add(label(if (today > 0) "Ответов сегодня: $today. Вы уже сделали шаг вперёд!"
-            else if (summary.streak > 0) "Ответьте хотя бы на один вопрос сегодня, чтобы продолжить серию."
-            else "Один ответ сегодня — начало новой серии.", 15f, muted), 8)
+        add(label("Ответов сегодня: $today", 15f, muted), 8)
     }
 
     private fun activityCalendar(summary: StudyActivity.Summary): LinearLayout {
@@ -1040,8 +1109,8 @@ class MainActivity : AppCompatActivity() {
         val calendar = activityCalendar(summary)
         val all = card()
         all.add(label("За всё время · вся библиотека", 22f, jade, true))
-        all.add(label("Ответов: ${summary.answers} · Верно: ${summary.correct}\nПисьменных ответов: ${summary.writing} · Дней занятий: ${summary.days.size}", 17f), 12)
-        all.add(label(if (summary.answers > 0) "Точность: ${summary.correct * 100 / summary.answers}%" else "Начните занятие — здесь появятся ваши результаты.", 15f, muted), 8)
+        all.add(label("Ответов: ${summary.answers} · Верно: ${summary.correct}\nДней занятий: ${summary.days.size}", 17f), 12)
+        if (summary.answers > 0) all.add(label("Точность: ${summary.correct * 100 / summary.answers}%", 15f, muted), 8)
         all.add(label("Одинаковые карточки в разных наборах учитываются один раз. Итоги относятся к сохранённой библиотеке; отменённые ответы не считаются.", 13f, muted), 8)
         if (summary.incompleteHistory) all.add(label("Для старых занятий сохранилась лишь часть дат: календарь, дни занятий и рекорд серии могут быть неполными. Общее число ответов сохранено.", 13f, muted), 8)
         val calendarMaxWidth = 460
@@ -1063,7 +1132,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dashboard() {
-        heading("Практика", "Выберите наборы и начните занятие.")
+        heading("Практика")
         content.add(motivationCard(store.activitySummary()), 16)
         if (!store.onboardingDone) {
             val welcome = card()
@@ -1101,28 +1170,23 @@ class MainActivity : AppCompatActivity() {
         } else content.add(hero, 24)
         val short = card()
         short.add(label("Короткое занятие", 21f, ink, true))
-        short.add(label("${store.dailyNewWords} новых слов в день. Сначала повторение, затем новые слова. Можно закончить раньше, если всё повторено.", 15f, muted), 8)
+        short.add(label("Сначала повторение, затем новые слова.", 15f, muted), 8)
         short.twoButtons(button("10 вопросов", true) { startShort(false) }, button("5 минут") { startShort(true) })
         if (store.shortSession && (!store.sessionFinished || store.feedback != null)) short.add(button("Продолжить короткое занятие") { store.route = "quiz"; render() }, 8)
         content.add(short, 16)
-        val extra = card()
-        extra.add(label("Хочу заниматься ещё", 21f, ink, true))
-        extra.add(label("Новые слова сверх дневного плана или дополнительная практика знакомых. Можно продолжать столько, сколько хочется.", 15f, muted), 8)
-        extraPractice(extra, writing = false)
-        content.add(extra, 16)
         val learn = card()
         learn.add(label("Значение и произношение", 21f, ink, true))
-        learn.add(label("Повторения по вашему расписанию. Перевод, пиньинь и тоны. ${if (store.audioEnabled) "Задания на слух включены." else "Задания на слух выключены."}", 15f, muted), 8)
+        learn.add(label(if (store.audioEnabled) "Задания на слух включены" else "Задания на слух выключены", 15f, muted), 8)
         learn.add(button("Продолжить обучение", true) { start(false) }, 18)
+        extraPractice(learn, writing = false, onDashboard = true)
         val write = card()
         write.add(label("Написание", 21f, ink, true))
-        write.add(label("Напишите иероглиф по памяти, затем сравните с ответом.", 15f, muted), 8)
         write.add(label("${writing.count { selectionEngine.peek(it).mastered }} / ${writing.size} слов закреплено", 14f, jade), 12)
         write.add(button("Практиковать письмо") { start(true) }, 14)
         if (wideContent) { val line = row(); line.gravity = Gravity.TOP; line.addView(learn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(14) }); line.addView(write, LinearLayout.LayoutParams(0, -2, 1f)); content.add(line, 16) }
         else { content.add(learn, 16); content.add(write, 14) }
         val due = (knowledge + writing).count { val p = selectionEngine.peek(it); (p.attempts > 0 || p.mastered) && p.due <= System.currentTimeMillis() }
-        content.add(label(if (due > 0) "$due навыков пора повторить. Откройте режим и начните повторение на сегодня." else "Интервалы подстраиваются под ответы и время между повторениями.", 13f, muted), 20)
+        if (due > 0) content.add(label("К повторению: $due", 13f, muted), 20)
         if (selectedWords.isEmpty()) content.add(button("Выбрать слова") { store.route = "words"; render() }, 12)
     }
     private fun progress(tasks: List<Task>, engine: LearningEngine = store.studyEngine) = LinearProgressIndicator(this).apply {
@@ -1149,32 +1213,42 @@ class MainActivity : AppCompatActivity() {
         store.route = "quiz"; store.nextQuestion(); render()
     }
     private fun startExtra(newWords: Boolean, writing: Boolean) {
-        if (!store.beginExtraStudy(newWords, writing)) { render(); return }
+        if (!store.beginExtraStudy(newWords, writing)) {
+            if (newWords) render() else start(writing)
+            return
+        }
         store.route = "quiz"; store.nextQuestion(); render()
     }
-    private fun extraPractice(target: LinearLayout, writing: Boolean = store.writing, afterSession: Boolean = false) {
+    private fun extraPractice(
+        target: LinearLayout, writing: Boolean = store.writing,
+        afterSession: Boolean = false, onDashboard: Boolean = false
+    ) {
         val options = store.extraStudyOptions(writing)
-        val fresh = options.fresh
-        if (fresh.isNotEmpty()) {
-            val count = fresh.map { it.wordId }.distinct().size
-            val words = when (count) {
-                1 -> "1 новое слово"
-                2, 3, 4 -> "$count новых слова"
-                else -> "$count новых слов"
+        val count = options.fresh.distinctBy { it.wordId }.size
+        if (count > 0 || onDashboard) {
+            val title = when (count) {
+                0 -> "Учить новые слова"
+                1 -> "Учить ещё: 1 новое слово"
+                2, 3, 4 -> "Учить ещё: $count новых слова"
+                else -> "Учить ещё: $count новых слов"
             }
-            target.add(button("Учить ещё: $words", true) {
+            target.add(button(title, primary = !onDashboard) {
                 startExtra(newWords = true, writing = writing)
+            }.apply {
+                isEnabled = count > 0
+                if (!isEnabled) ViewCompat.setStateDescription(this, "Нет новых слов среди выбранных")
             }, 12)
         }
-        if (options.familiar.isNotEmpty()) {
-            target.add(label("Знакомые слова доступны и до срока повторения. Ответы учитываются в прогрессе.", 13f, muted), 8)
+        if (options.hasDue) {
+            if (afterSession) target.add(button("Повторить по плану") { start(writing) }, 8)
+        } else if (options.familiar.isNotEmpty()) {
             target.add(button(if (afterSession && options.familiar.size >= 10) "Ещё 10 вопросов" else "Практиковать знакомые слова") {
                 startExtra(newWords = false, writing = writing)
             }, 8)
         }
     }
     private fun shortResults() {
-        heading("Занятие завершено", "Можно остановиться здесь. Прогресс сохранён.")
+        heading("Занятие завершено")
         val box = card()
         box.add(label("Ответов: ${store.sessionCount}", 28f, jade, true))
         box.add(label("Верно: ${store.sessionCorrect} · Ошибок: ${store.sessionCount - store.sessionCorrect}", 20f), 12)
@@ -1202,14 +1276,14 @@ class MainActivity : AppCompatActivity() {
         if (store.current == null) store.nextQuestion()
         render()
     }
-    private fun quiz() {
+    private fun quiz(answerSaved: Boolean = false) {
         if (store.sessionFinished && store.feedback == null) { shortResults(); return }
-        val tasks = store.tasks()
+        // The compact result only needs the question that was just scored.
+        val tasks = if (answerSaved && !tablet) listOfNotNull(store.current) else store.tasks()
         // Recheck restored questions too, including completed prompts saved before a voice change or update.
         if (store.current != null && store.current !in tasks) store.clearQuestion()
         if (tasks.isEmpty()) {
-            if (store.studyWords.isEmpty()) heading("Выберите слова для практики", "Отметьте слова в выбранных наборах, чтобы начать занятие.")
-            else heading("План на сегодня выполнен", "Можно продолжить учиться сверх дневного плана. Обычный дневной лимит останется прежним.")
+            heading(if (store.studyWords.isEmpty()) "Нет слов для практики" else "План на сегодня выполнен")
             extraPractice(content)
             content.add(button("Выбрать слова") { store.route = "words"; render() }, 12)
             if (store.shortSession) content.add(button("Результаты занятия") { store.endSession(); render() }, 12)
@@ -1222,7 +1296,7 @@ class MainActivity : AppCompatActivity() {
         quizActions.visibility = View.VISIBLE
         val word = store.studyWords.first { it.id == task.wordId }
         if (store.needsPreview(word) && store.feedback == null) {
-            if (!tablet) content.add(label("Новое слово", 20f, jade, true)) else heading("Новое слово", "Познакомьтесь со словом перед первым вопросом.")
+            if (!tablet) content.add(label("Новое слово", 20f, jade, true)) else heading("Новое слово")
             val preview = card()
             val pronounce = DetailUi.icon(this, R.drawable.ic_speaker, "Произношение") { play(word) }
             preview.add(WordCardUi.titleRow(label(word.writtenForms.joinToString(" / "), 48f, jade, true), pronounce))
@@ -1240,7 +1314,7 @@ class MainActivity : AppCompatActivity() {
             val count = if (limit > 0) "Ответов: ${store.sessionCount} из $limit" else "5 минут · Ответов: ${store.sessionCount}"
             val bar = row().apply { tag = "quizSessionBar" }
             bar.addView(label(count, 14f, jade, true), LinearLayout.LayoutParams(0, -2, 1f))
-            bar.addView(button("Завершить занятие") { store.endSession(); render() }.apply {
+            bar.addView(button("Завершить занятие", action = ::finishQuiz).apply {
                 textSize = 14f; minHeight = dp(48)
             })
             content.add(bar)
@@ -1248,7 +1322,7 @@ class MainActivity : AppCompatActivity() {
         if (tablet) {
             if (store.shortSession) {
                 content.add(label(if (store.session.optInt("limit") > 0) "Ответов: ${store.sessionCount} из ${store.session.optInt("limit")}" else "Занятие: 5 минут · ${store.sessionCount} ответов. Завершится после текущего вопроса.", 16f, jade, true), 8)
-                content.add(button("Завершить занятие") { store.endSession(); render() }, 8)
+                content.add(button("Завершить занятие", action = ::finishQuiz), 8)
             }
             val mastery = tasks.count { store.studyEngine.peek(it).mastered }
             val top = row()
@@ -1258,19 +1332,16 @@ class MainActivity : AppCompatActivity() {
             content.add(label("Ошибок: ${tasks.sumOf { store.studyEngine.peek(it).errors }} · ${task.skill.title}", 13f, muted), 12)
         }
         val question = if (tablet) card() else column()
-        val answerKind = when (task.skill) {
-            Skill.CHARACTER_MEANING, Skill.PINYIN_MEANING, Skill.AUDIO_MEANING -> "Ответ: перевод на русский"
-            Skill.CHARACTER_PINYIN, Skill.MEANING_PINYIN -> "Ответ: пиньинь с тонами"
-            Skill.CHARACTER_TONE -> "Ответ: тоны по порядку"
-            Skill.WRITING -> "Ответ: иероглиф от руки"
-            else -> "Ответ: выберите иероглиф"
-        }
-        if (tablet) {
-            question.add(label(answerKind, 14f, jade, true))
-        }
-        if (tablet || store.feedback == null) question.add(label(task.skill.instruction, if (tablet) 20f else 16f, ink, true), if (tablet) 14 else 4)
-        if (tablet && store.studyEngine.peek(task).mastered && store.feedback == null) question.add(label("Плановое повторение", 12f, jade), 6)
         val audio = task.skill in listOf(Skill.AUDIO_MEANING, Skill.AUDIO_CHARACTER)
+        if (tablet || store.feedback == null) {
+            val instruction = label(task.skill.instruction, if (tablet) 20f else 16f, ink, true)
+            val prompt = if (audio && store.feedback == null) {
+                WordCardUi.titleRow(instruction,
+                    DetailUi.icon(this, R.drawable.ic_speaker, "Послушать") { play(word) }, Gravity.CENTER_VERTICAL)
+            } else instruction
+            question.add(prompt, if (tablet) 0 else 4)
+        }
+        if (tablet && store.studyEngine.peek(task).mastered && store.feedback == null) question.add(label("Плановое повторение", 12f, jade), 6)
         if (tablet && store.feedback == null) {
             val prompt = when (task.skill) {
                 Skill.AUDIO_MEANING, Skill.AUDIO_CHARACTER -> "Послушайте запись"
@@ -1283,12 +1354,10 @@ class MainActivity : AppCompatActivity() {
             text.add(label(task.skill.instruction, 13f, muted))
             text.add(label(prompt, 26f, jade, true).apply { contentDescription = "Текущий вопрос: $prompt" }, 2)
             context.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+            if (audio) context.addView(DetailUi.icon(this, R.drawable.ic_speaker, "Повторить запись") { play(word) }, dp(48), dp(48))
             keyboardQuestion.add(context)
         }
         if (audio && (tablet || store.feedback == null)) {
-            if (store.feedback == null) {
-                quizActions.addIcon(DetailUi.icon(this, R.drawable.ic_speaker, "Послушать") { play(word) }, 4, Gravity.CENTER_HORIZONTAL)
-            }
             audioNotice = label(if (store.audioProvider == "hanping") "Звук воспроизводит Hanping" else voiceMessage ?: "Используется китайский голос устройства", 12f, muted)
             question.add(audioNotice!!, 8)
         } else if (!audio && (tablet || store.feedback == null)) {
@@ -1365,11 +1434,10 @@ class MainActivity : AppCompatActivity() {
                     if (!tablet && store.revealed) response.add(label("${word.writtenForms.joinToString(" / ")}   ${word.pinyin}", 32f, jade, true), 6)
                     response.add(pad, if (tablet) 12 else 4)
                     quizActions.add(button("Очистить поле") { pad.clear() }, 4)
-                    response.add(label("Вспомните также количество и порядок черт. Оценка самостоятельная: приложение не проверяет почерк или порядок черт.", 13f, muted), 10)
+                    response.add(label("Написание оцениваете вы сами.", 13f, muted), 10)
                     if (!store.revealed) quizActions.add(button("Показать ответ", true) { store.revealed = true; render() }, 14)
                     else {
                         if (tablet) response.add(label("${word.writtenForms.joinToString(" / ")}   ${word.pinyin}", 38f, jade), 18)
-                        if (word.writtenForms.size > 1) response.add(label("Подходит любой из указанных вариантов написания.", 14f, muted), 6)
                         response.add(label(word.hint, 15f, muted), 6)
                         quizActions.quizButtonRow(listOf(button("Не помню") { submit(false) }, button("Помню", true) { submit(true) }))
                     }
@@ -1391,12 +1459,30 @@ class MainActivity : AppCompatActivity() {
             if (task.skill in StudyStore.characterSkills) quizActions.add(button("Не знаю — показать ответ") { submit(false) }, 6)
         } else {
             val correct = store.feedback == true
-            val result = card(if (store.answerIgnored) paper else if (correct) pale else blush)
-            result.add(label(if (store.answerIgnored) "Ответ не учтён" else if (correct) "✓  Верно" else "Неверно", 22f, if (store.answerIgnored) ink else if (correct) jade else red, true))
+            val feedbackColor = when {
+                store.answerIgnored -> null
+                correct -> jade
+                else -> red
+            }
+            val result = card(if (store.answerIgnored) paper else Color.WHITE)
+            val verdict = label(if (store.answerIgnored) "Ответ не учтён" else if (correct) "✓  Верно" else "Неверно",
+                22f, if (feedbackColor == null) ink else Color.WHITE, true)
+            val pronounce = DetailUi.icon(this, R.drawable.ic_speaker, "Произношение",
+                if (feedbackColor == null) R.color.chinlern_jade else R.color.white) { play(word) }
+            val verdictRow = WordCardUi.titleRow(verdict, pronounce, Gravity.CENTER_VERTICAL)
+            if (feedbackColor != null) {
+                verdictRow.background = bg(feedbackColor, 14)
+                verdictRow.setPaddingRelative(dp(14), dp(4), dp(4), dp(4))
+            }
+            result.add(verdictRow)
             fun showSolution() {
                 result.add(label(word.writtenForms.joinToString(" / "), 48f, jade), 12)
                 result.add(label("${word.pinyin}  ·  ${Answers.tones(word).joinToString(" + ")}", 20f, ink, true), 4)
                 result.add(label(word.meanings.joinToString(" / "), 18f), 8)
+                result.quizButtonRow(listOf(
+                    button("Порядок черт") { strokeOrder(word) },
+                    button("Подробнее") { wordDetails(word) }
+                ))
             }
             if (!tablet) showSolution()
             if (store.draft.isNotBlank()) result.add(label("Ваш ответ: ${store.draft}", 14f, muted), 8)
@@ -1419,7 +1505,10 @@ class MainActivity : AppCompatActivity() {
                     result.add(label("${other.hanzi} · ${other.pinyin} · ${other.meanings.joinToString(" / ")}", 17f), 6)
                 }
             }
-            result.add(label(if (store.answerIgnored) "Попытка отменена. Ошибки, серия ответов и срок повторения восстановлены." else "Следующее повторение: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(store.studyEngine.peek(task).due))}.", 13f, if (store.answerIgnored) muted else if (correct) jade else red), 12)
+            result.add(label(if (store.answerIgnored) "Попытка отменена. Ошибки, серия ответов и срок повторения восстановлены." else "Следующее повторение: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(store.studyEngine.peek(task).due))}.", 13f, muted), 12)
+            if (store.audioProvider == "hanping") {
+                result.add(button("Нет звука? Голос устройства") { useDeviceVoice(word) }, 12)
+            }
             response.add(result, if (tablet) 14 else 0)
             response.addSpeechExample(word)
             if (!store.answerIgnored && store.canIgnoreAnswer && !correct && store.draft.isNotBlank() && task.skill in listOf(Skill.CHARACTER_MEANING, Skill.PINYIN_MEANING, Skill.AUDIO_MEANING)) {
@@ -1443,8 +1532,8 @@ class MainActivity : AppCompatActivity() {
     }
     private fun quizFooter(word: Word) {
         val overview = button("К обзору") { store.route = "learn"; render() }
-        val toolsAvailable = store.shortSession || store.needsPreview(word) || store.feedback != null ||
-            store.revealed || store.current?.skill in setOf(Skill.AUDIO_MEANING, Skill.AUDIO_CHARACTER)
+        val toolsAvailable = store.feedback == null && (store.shortSession || store.needsPreview(word) ||
+            store.revealed || store.current?.skill in setOf(Skill.AUDIO_MEANING, Skill.AUDIO_CHARACTER))
         if (toolsAvailable) {
             quizActions.addWithIcon(overview, listIcon(R.drawable.ic_list_more, "Ещё") { quizTools(word) }, 4)
         } else quizActions.quizButtonRow(listOf(overview))
@@ -1454,7 +1543,7 @@ class MainActivity : AppCompatActivity() {
         val sheet = BottomSheetDialog(this)
         val tools = column().apply { setPadding(dp(18), dp(12), dp(18), dp(24)) }
         fun action(title: String, block: () -> Unit) { tools.add(button(title) { sheet.dismiss(); block() }, 6) }
-        val answerVisible = store.feedback != null || store.needsPreview(word) || store.revealed
+        val answerVisible = store.needsPreview(word) || store.revealed
         if (answerVisible || store.current?.skill in setOf(Skill.AUDIO_MEANING, Skill.AUDIO_CHARACTER)) {
             action("Произношение") { play(word) }
             if (store.audioProvider == "hanping") action("Нет звука? Голос устройства") { useDeviceVoice(word) }
@@ -1464,12 +1553,18 @@ class MainActivity : AppCompatActivity() {
             action("Словарь") { wordDetails(word) }
             tools.addSpeechExample(word)
         }
-        if (store.shortSession) action("Завершить занятие") { voice.stop(); store.endSession(); render() }
+        if (store.shortSession) action("Завершить занятие", ::finishQuiz)
         tools.addIcon(DetailUi.icon(this, R.drawable.ic_close, "Закрыть меню", action = sheet::dismiss), 6, Gravity.END)
-        sheet.setContentView(androidx.core.widget.NestedScrollView(this).apply { addView(tools) })
+        sheet.setContentView(androidx.core.widget.NestedScrollView(this).apply { addView(tools) }.withDragScrollbar())
         sheet.behavior.maxHeight = resources.displayMetrics.heightPixels * 4 / 5
         sheet.show()
         sheet.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+    }
+
+    private fun finishQuiz() {
+        voice.stop()
+        store.endSession()
+        render()
     }
 
     private fun scheduleListeningAudio() {
@@ -1501,7 +1596,7 @@ class MainActivity : AppCompatActivity() {
         voice.stop()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(answerInput?.windowToken, 0)
         store.recordAnswer(correct)
-        render()
+        renderPage(answerSaved = true)
         if (store.speakAfterAnswer) store.studyWords.firstOrNull { it.id == task.wordId }?.let { play(it) }
     }
     private val starterExamples by lazy { StudyStore.decodeWords(StudyStore.seedJson).associateBy(SharedWords::identity) }
@@ -1517,7 +1612,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        panel.add(label("Слово в речи", 18f, jade, true))
         val sentence = SpannableString(source.example)
         // Match longer forms first when an alternative contains another written form.
         val forms = word.writtenForms.sortedByDescending { it.length }
@@ -1537,7 +1631,8 @@ class MainActivity : AppCompatActivity() {
         val pronounce = DetailUi.icon(this@MainActivity, R.drawable.ic_speaker, "Слушать фразу") {
             voice.play(word.copy(hanzi = source.example), "system", store.slowAudio)?.let { message("Звук недоступен", it) }
         }
-        panel.add(WordCardUi.titleRow(example, pronounce), 12)
+        panel.add(WordCardUi.titleRow(label("Слово в речи", 18f, jade, true), pronounce, Gravity.CENTER_VERTICAL))
+        panel.add(example, 4)
         panel.add(label("Выделите слово в примере и нажмите «Найти слово».", 14f, muted), 6)
         panel.add(label("Произнесите фразу и попробуйте её перевести.", 15f, muted), 12)
 
@@ -1561,7 +1656,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun acceptSynonym(word: Word, task: Task) {
-        MaterialAlertDialogBuilder(this).setTitle("Добавить синоним?")
+        ScrollableDialogBuilder(this).setTitle("Добавить синоним?")
             .setMessage("«${store.draft}» будет приниматься как перевод «${word.hanzi}» во всех наборах с такой же карточкой. Этот ответ станет верным, а ошибочная отметка будет отменена.")
             .setPositiveButton("Засчитать") { _, _ ->
                 if (!store.correctAnswer()) return@setPositiveButton
@@ -1570,7 +1665,7 @@ class MainActivity : AppCompatActivity() {
             }.setNegativeButton("Отмена", null).show()
     }
     private fun results(tasks: List<Task>) {
-        heading("Сейчас повторений нет", "Прогресс сохранён. Можно выучить новые слова или дополнительно попрактиковать знакомые.")
+        heading("Сейчас повторений нет")
         val box = card(jade)
         val learned = tasks.count { store.studyEngine.peek(it).mastered }
         box.add(label("$learned / ${tasks.size} навыков изучено", 28f, Color.WHITE, true))
@@ -1592,14 +1687,14 @@ class MainActivity : AppCompatActivity() {
         box.add(button("2 · Вставить ответ модели") { hub.dismiss(); pastePack() }, 10)
         box.add(button("Или выбрать файлы / ZIP") { hub.dismiss(); importFile.launch(arrayOf("*/*")) }, 10)
         box.add(label("Модель выбираете вы. Приложение само ничего ей не отправляет. Перед созданием проверьте переводы и тоны.", 13f, muted), 12)
-        hub = MaterialAlertDialogBuilder(this).setTitle("Новый набор с помощью ИИ")
-            .setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Закрыть", null).create()
+        hub = ScrollableDialogBuilder(this).setTitle("Новый набор с помощью ИИ")
+            .setView(ScrollView(this).apply { addView(box) }.withDragScrollbar()).setPositiveButton("Закрыть", null).create()
         hub.show()
     }
     private fun showPackPrompt() {
         val text = label(PackImport.prompt, 15f, ink).apply { setPadding(dp(24), dp(12), dp(24), dp(12)); setTextIsSelectable(true) }
-        MaterialAlertDialogBuilder(this).setTitle("Правила для модели")
-            .setView(ScrollView(this).apply { addView(text) })
+        ScrollableDialogBuilder(this).setTitle("Правила для модели")
+            .setView(ScrollView(this).apply { addView(text) }.withDragScrollbar())
             .setPositiveButton("Скопировать правила") { _, _ ->
                 (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                     .setPrimaryClip(android.content.ClipData.newPlainText("Правила Chinlearn", PackImport.prompt))
@@ -1608,7 +1703,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun pastePack() {
         val box = column().apply { setPadding(dp(24), dp(8), dp(24), dp(16)) }
-        val input = field("Ответ модели (JSON)", "", box).apply {
+        val input = field("Ответ модели (JSON)", "", box, multiline = true).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             minLines = 5; maxLines = 10; gravity = Gravity.TOP
         }
@@ -1621,8 +1716,8 @@ class MainActivity : AppCompatActivity() {
             else input.setText(value)
         }, 10)
         box.add(error, 10)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Вставить набор")
-            .setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Проверить", null).setNegativeButton("Отмена", null).create()
+        val dialog = ScrollableDialogBuilder(this).setTitle("Вставить набор")
+            .setView(ScrollView(this).apply { addView(box) }.withDragScrollbar()).setPositiveButton("Проверить", null).setNegativeButton("Отмена", null).create()
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             try { previewImport(PackImport.parse(input.text.toString())) { dialog.dismiss() } }
             catch (e: Exception) { error.text = e.message ?: "Проверьте JSON."; error.setTextColor(red) }
@@ -1637,7 +1732,7 @@ class MainActivity : AppCompatActivity() {
         val name = field("Название набора", preview.name, box)
         box.add(button("Обновить существующий набор…") {
             val packs = store.packNames
-            MaterialAlertDialogBuilder(this).setTitle("Какой набор обновить?")
+            ScrollableDialogBuilder(this).setTitle("Какой набор обновить?")
                 .setItems(packs.map { it.second }.toTypedArray()) { _, index ->
                     previewPackUpdate(packs[index].first, name.text.toString(), preview.words) { importDialog?.dismiss(); created() }
                 }.setNegativeButton("Отмена", null).show()
@@ -1646,8 +1741,8 @@ class MainActivity : AppCompatActivity() {
             box.add(label("${word.writtenForms.joinToString(" / ")} · ${word.pinyin}\n${word.meanings.joinToString(" / ")}", 16f, ink), 12)
         }
         if (preview.words.size > 8) box.add(label("И ещё ${preview.words.size - 8} слов. Все слова можно просмотреть и изменить после импорта.", 13f, muted), 12)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Проверьте набор")
-            .setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Создать набор", null).setNegativeButton("Назад", null).create()
+        val dialog = ScrollableDialogBuilder(this).setTitle("Проверьте набор")
+            .setView(ScrollView(this).apply { addView(box) }.withDragScrollbar()).setPositiveButton("Создать набор", null).setNegativeButton("Назад", null).create()
         importDialog = dialog
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             try { store.importPack(name.text.toString(), preview.words); store.route = "words"; dialog.dismiss(); created(); render(); toast("Набор создан") }
@@ -1664,8 +1759,8 @@ class MainActivity : AppCompatActivity() {
                 fun details(w: Word) = "${w.hanzi} · ${w.pinyin} (${w.numbered}) · ${w.meanings.joinToString(" / ")}\nФормы: ${w.alternatives.joinToString()}\nВарианты: ${w.distractors.joinToString()}\n${w.hint}\n${w.example} ${w.examplePinyin} ${w.exampleTranslation}"
                 box.add(label("Было: ${details(old)}\nСтало: ${details(new)}", 15f), 16)
             }
-            MaterialAlertDialogBuilder(this).setTitle("Изменения набора")
-                .setView(ScrollView(this).apply { addView(box) })
+            ScrollableDialogBuilder(this).setTitle("Изменения набора")
+                .setView(ScrollView(this).apply { addView(box) }.withDragScrollbar())
                 .setPositiveButton("Применить") { _, _ ->
                     try {
                         store.editPack(target); store.updatePack(name, words); store.route = "words"
@@ -1675,12 +1770,86 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { message("Проверьте набор", e.message ?: "Ошибка обновления") }
     }
 
+    private fun folderList(maxHeightDp: Int) = object : ListView(this) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val limit = minOf(dp(maxHeightDp), resources.displayMetrics.heightPixels / 2)
+            val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) limit
+                else minOf(limit, MeasureSpec.getSize(heightMeasureSpec))
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        }
+    }.apply {
+        divider = null
+        dividerHeight = 0
+        itemsCanFocus = true
+    }
+
+    private class FolderListAdapter<T>(
+        private val list: ListView,
+        private val bind: (T) -> View
+    ) : BaseAdapter() {
+        private var rows = emptyList<T>()
+
+        fun submit(updated: List<T>, reveal: T? = null) {
+            val first = rows.getOrNull(list.firstVisiblePosition)
+            val offset = list.getChildAt(0)?.top ?: 0
+            rows = updated
+            notifyDataSetChanged()
+            val index = updated.indexOf(reveal ?: first)
+            if (index >= 0) list.setSelectionFromTop(index, if (reveal == null) offset else 0)
+        }
+
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup) = bind(getItem(position))
+    }
+
+    internal data class FolderTreeRow<T>(val path: String, val pack: T? = null)
+
+    private fun <T> folderTreeRows(
+        folders: List<String>,
+        packsByFolder: Map<String, List<T>>,
+        expanded: Set<String>
+    ): List<FolderTreeRow<T>> = buildList {
+        for (path in folders) {
+            if (!FolderPaths.ancestors(path).all(expanded::contains)) continue
+            add(FolderTreeRow(path))
+            if (path in expanded) {
+                packsByFolder[path].orEmpty().forEach { add(FolderTreeRow(path, it)) }
+            }
+        }
+    }
+
+    private fun folderTreeHeading(
+        path: String,
+        open: Boolean,
+        count: String,
+        description: String = "",
+        toggle: () -> Unit
+    ): TextView {
+        val title = FolderPaths.title(path).ifEmpty { "Без папки" }
+        val pathLabel = path.ifEmpty { title }
+        return label("${if (open) "▾" else "▸"} $title · $count", 17f, jade, true).apply {
+            setPadding(dp(16 + FolderPaths.depth(path) * 16), dp(14), dp(16), dp(14))
+            minimumHeight = dp(56)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            contentDescription = "Папка: $pathLabel$description"
+            ViewCompat.setStateDescription(this, if (open) "Развёрнута" else "Свёрнута")
+            val feedback = TypedValue()
+            if (theme.resolveAttribute(android.R.attr.selectableItemBackground, feedback, true)) {
+                setBackgroundResource(feedback.resourceId)
+            }
+            setOnClickListener { toggle() }
+        }
+    }
+
     private fun practicePicker(parent: LinearLayout = content) {
         parent.add(button("Наборы для практики: ${store.practicePackIds.size} ▾") {
             val names = store.visiblePackNames
             val chosen = store.practicePackIds.toMutableSet()
             val packsByFolder = names.groupBy { store.packFolder(it.first) }
-            val allFolders = listOf("").filter { it in packsByFolder } + FolderPaths.all(packsByFolder.keys.toList())
+            val allFolders = FolderPaths.all(packsByFolder.keys.toList()) + listOf("").filter { it in packsByFolder }
             val totals = mutableMapOf<String, Int>()
             val selectedCounts = mutableMapOf<String, Int>()
             val expanded = mutableSetOf("")
@@ -1692,77 +1861,45 @@ class MainActivity : AppCompatActivity() {
                     if (count > 0) expanded.add(folder)
                 }
             }
-            var folders = emptyList<String>()
-            var groups = emptyList<List<Pair<String, String>>>()
-            val tree = ExpandableListView(this).apply {
-                dividerHeight = 0; setGroupIndicator(null)
-                setChildDivider(ColorDrawable(Color.TRANSPARENT))
-                isNestedScrollingEnabled = true
-            }
-            lateinit var adapter: BaseExpandableListAdapter
+            val tree = folderList(420)
+            lateinit var adapter: FolderListAdapter<FolderTreeRow<Pair<String, String>>>
             fun refresh() {
-                folders = allFolders.filter { FolderPaths.ancestors(it).all(expanded::contains) }
-                groups = folders.map { packsByFolder[it].orEmpty() }
-                adapter.notifyDataSetChanged()
-                folders.indices.forEach { if (folders[it] in expanded) tree.expandGroup(it) else tree.collapseGroup(it) }
+                adapter.submit(folderTreeRows(allFolders, packsByFolder, expanded))
             }
-            adapter = object : BaseExpandableListAdapter() {
-                override fun getGroupCount() = folders.size
-                override fun getChildrenCount(groupPosition: Int) = groups[groupPosition].size
-                override fun getGroup(groupPosition: Int) = folders[groupPosition]
-                override fun getChild(groupPosition: Int, childPosition: Int) = groups[groupPosition][childPosition]
-                override fun getGroupId(groupPosition: Int) = groupPosition.toLong()
-                override fun getChildId(groupPosition: Int, childPosition: Int) = childPosition.toLong()
-                override fun hasStableIds() = false
-                override fun isChildSelectable(groupPosition: Int, childPosition: Int) = true
-                override fun getGroupView(groupPosition: Int, isExpanded: Boolean, convertView: View?, parent: ViewGroup): View {
-                    val path = folders[groupPosition]
-                    val title = FolderPaths.title(path).ifEmpty { "Без папки" }
+            adapter = FolderListAdapter(tree) { (path, pack) ->
+                if (pack == null) {
                     val total = totals.getValue(path)
                     val selected = selectedCounts.getValue(path)
-                    return label("${if (isExpanded) "▾" else "▸"} $title · $selected/$total", 17f, jade, true).apply {
-                        setPadding(dp(16 + FolderPaths.depth(path) * 16), dp(14), dp(16), dp(14))
-                        minimumHeight = dp(56)
-                        contentDescription = "Папка: ${path.ifEmpty { title }}, выбрано $selected из $total"
-                        ViewCompat.setStateDescription(this, if (isExpanded) "Развёрнута" else "Свёрнута")
+                    folderTreeHeading(path, path in expanded, "$selected/$total", ", выбрано $selected из $total") {
+                        if (!expanded.add(path)) expanded.remove(path)
+                        refresh()
                     }
-                }
-                override fun getChildView(groupPosition: Int, childPosition: Int, isLastChild: Boolean,
-                    convertView: View?, parent: ViewGroup): View {
-                    val (id, name) = getChild(groupPosition, childPosition)
-                    return CheckBox(this@MainActivity).apply {
-                        text = name; textSize = 16f; setTextColor(ink)
-                        setPadding(dp(32 + FolderPaths.depth(folders[groupPosition]) * 16), dp(8), dp(16), dp(8)); minHeight = dp(56)
+                } else {
+                    val (id, name) = pack
+                    CheckBox(this).apply {
+                        text = name
+                        textSize = 16f
+                        setTextColor(ink)
+                        setPadding(dp(32 + FolderPaths.depth(path) * 16), dp(8), dp(16), dp(8))
+                        minHeight = dp(56)
                         buttonTintList = ColorStateList.valueOf(jade)
-                        contentDescription = "Учить набор: ${store.packLabel(id, name)}"
+                        contentDescription = "Учить набор: ${if (path.isEmpty()) name else "$path / $name"}"
                         isChecked = id in chosen
                         setOnCheckedChangeListener { _, checked ->
                             if (checked) chosen.add(id) else chosen.remove(id)
-                            val path = store.packFolder(id)
                             for (folder in FolderPaths.ancestors(path) + path) {
                                 selectedCounts[folder] = selectedCounts.getValue(folder) + if (checked) 1 else -1
                             }
-                            notifyDataSetChanged()
+                            adapter.notifyDataSetChanged()
                         }
                     }
                 }
             }
-            tree.setAdapter(adapter)
-            tree.setOnGroupClickListener { _, _, index, _ ->
-                val path = folders[index]
-                if (!expanded.add(path)) expanded.remove(path)
-                refresh(); true
-            }
+            tree.adapter = adapter
             refresh()
-            val box = column().apply {
-                add(label("Раскройте папку и отметьте наборы. Сворачивание папки не меняет выбор.", 14f, muted).apply {
-                    setPadding(dp(24), dp(8), dp(24), dp(12))
-                })
-                addView(tree, LinearLayout.LayoutParams(-1,
-                    minOf(dp(420), (resources.displayMetrics.heightPixels * 0.5f).toInt())))
-            }
-            val dialog = MaterialAlertDialogBuilder(this).setTitle("Наборы для практики")
-                .setView(box).setPositiveButton("Применить", null).setNegativeButton("Отмена", null).create()
+            val dialog = ScrollableDialogBuilder(this).setTitle("Наборы для практики")
+                .setView(column().apply { add(tree.withDragScrollbar()) })
+                .setPositiveButton("Применить", null).setNegativeButton("Отмена", null).create()
             dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 if (chosen.isEmpty()) toast("Выберите хотя бы один набор")
                 else { voice.stop(); store.choosePracticePacks(chosen); dialog.dismiss(); render() }
@@ -1773,233 +1910,291 @@ class MainActivity : AppCompatActivity() {
     private fun chooseEditingPack(action: () -> Unit) {
         val names = store.packNames.filter { it.first in store.practicePackIds }
         if (names.size == 1) { store.editPack(names.first().first); action(); return }
-        MaterialAlertDialogBuilder(this).setTitle("Выберите набор для изменения")
+        ScrollableDialogBuilder(this).setTitle("Выберите набор для изменения")
             .setItems(names.map { it.second }.toTypedArray()) { _, index ->
                 store.editPack(names[index].first); action()
             }.setNegativeButton("Отмена", null).show()
     }
 
-    private fun manageLibrary(folder: String? = null, hidden: Boolean = false) {
+    private fun manageLibrary() {
         val box = column().apply { setPadding(dp(16), dp(8), dp(16), 0) }
         val chosen = mutableSetOf<String>()
-        val expanded = mutableSetOf("").apply { folder?.let { addAll(FolderPaths.ancestors(it) + it) } }
-        var includeHidden = hidden
-        var folders = emptyList<String>()
-        var groups = emptyList<List<Pair<String, String>>>()
-        val tree = ExpandableListView(this).apply { dividerHeight = 0; setGroupIndicator(null) }
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Наборы и папки")
-            .setView(box).setPositiveButton("Готово") { _, _ -> render() }.create()
-        box.add(label("Удерживайте ручку справа, чтобы перенести набор в папку. Для нескольких наборов используйте отметки.", 13f, muted), 4)
-        val move = button("Переместить выбранные (0)") {
-            val ids = chosen.toSet()
-            dialog.dismiss(); movePacksDialog(ids)
-        }.apply { isEnabled = false }
-        box.add(move, 6)
+        val expanded = mutableSetOf("")
+        var includeHidden = false
+        var libraryChanged = false
+        var counts = emptyMap<String, Int>()
+        val tree = folderList(480)
+        val dialog = ScrollableDialogBuilder(this).setTitle("Наборы и папки")
+            .setView(box).setPositiveButton("Готово", null).create()
+        dialog.setOnDismissListener {
+            if (libraryChanged && !isFinishing && !isDestroyed) render()
+        }
+        lateinit var adapter: FolderListAdapter<FolderTreeRow<LibraryPackRow>>
+        lateinit var move: MaterialButton
+
         fun updateSelection() {
             move.text = "Переместить выбранные (${chosen.size})"
             move.isEnabled = chosen.isNotEmpty()
         }
-        var rebuilding = false
-        lateinit var adapter: BaseExpandableListAdapter
-        fun refresh() {
-            rebuilding = true
-            folders = (listOf("") + store.folderNames).filter { FolderPaths.ancestors(it).all(expanded::contains) }
-            groups = folders.map { name -> store.packNames.filter { (id, _) ->
-                store.packFolder(id) == name && (includeHidden || !store.isPackHidden(id))
-            } }
-            chosen.retainAll(store.packNames.filter { includeHidden || !store.isPackHidden(it.first) }.map { it.first }.toSet())
+
+        fun refresh(reveal: String? = null) {
+            val library = store.packNames.map { (id, name) ->
+                LibraryPackRow(id, name, store.packFolder(id), store.isPackHidden(id))
+            }
+            val folders = FolderPaths.all(library.map { it.folder }) + ""
+            val visiblePacks = library.filter { includeHidden || !it.hidden }
+            expanded.retainAll(folders.toSet())
+            counts = buildMap {
+                for (pack in visiblePacks) for (path in FolderPaths.ancestors(pack.folder) + pack.folder) {
+                    put(path, getOrDefault(path, 0) + 1)
+                }
+            }
+            adapter.submit(folderTreeRows(folders, visiblePacks.groupBy { it.folder }, expanded),
+                reveal?.let { FolderTreeRow(it) })
+            chosen.retainAll(visiblePacks.map { it.id }.toSet())
             updateSelection()
-            adapter.notifyDataSetChanged()
-            folders.indices.forEach { if (folders[it] in expanded) tree.expandGroup(it) else tree.collapseGroup(it) }
-            rebuilding = false
         }
-        fun packActions(id: String, name: String) {
-            dialog.dismiss()
-            MaterialAlertDialogBuilder(this).setTitle(name)
-                .setItems(arrayOf("Переименовать / удалить", "Переместить в папку", if (store.isPackHidden(id)) "Показать" else "Скрыть")) { _, which ->
+
+        fun changed(path: String? = null) {
+            libraryChanged = true
+            if (path != null) expanded.addAll(FolderPaths.ancestors(path) + path)
+            refresh(path)
+        }
+
+        fun movePacks(ids: Set<String>, path: String) {
+            store.movePacks(ids, path)
+            chosen.removeAll(ids)
+            changed(path)
+        }
+
+        fun pickPackDestination(ids: Set<String>) {
+            val targets = store.folderNames
+            ScrollableDialogBuilder(this).setTitle("Переместить наборы: ${ids.size}")
+                .setItems((listOf("Без папки", "＋ Новая папка") + targets).toTypedArray()) { _, index ->
+                    if (index == 1) folderNameDialog { movePacks(ids, it) }
+                    else try {
+                        val path = if (index == 0) "" else targets[index - 2]
+                        require(path.isEmpty() || path in store.folderNames) { "Папка назначения не найдена." }
+                        movePacks(ids, path)
+                    } catch (e: IllegalArgumentException) {
+                        message("Не удалось переместить", e.message.orEmpty())
+                    }
+                }.setNegativeButton("Отмена", null).create().showFolderAction()
+        }
+
+        fun relocate(source: String, target: String) {
+            val affected = expanded.filter { FolderPaths.contains(source, it) }
+            expanded.removeAll(affected.toSet())
+            expanded.addAll(affected.map { FolderPaths.replace(it, source, target) })
+            changed(target)
+        }
+
+        fun folderActions(path: String) {
+            val title = FolderPaths.title(path)
+            ScrollableDialogBuilder(this).setTitle(path)
+                .setItems(arrayOf("Переименовать папку", "Переместить папку", "Убрать папку, сохранить наборы")) { _, which ->
                     when (which) {
-                        0 -> { store.editPack(id); managePack() }
-                        1 -> movePacksDialog(setOf(id))
-                        2 -> try {
-                            voice.stop(); store.setPackHidden(id, !store.isPackHidden(id)); render()
-                            manageLibrary(store.packFolder(id), includeHidden)
-                        } catch (e: IllegalArgumentException) { message("Не удалось скрыть", e.message ?: "") }
-                    }
-                }.setNegativeButton("Назад") { _, _ -> manageLibrary(store.packFolder(id), includeHidden) }.show()
-        }
-        adapter = object : BaseExpandableListAdapter() {
-            override fun getGroupCount() = folders.size
-            override fun getChildrenCount(groupPosition: Int) = groups[groupPosition].size
-            override fun getGroup(groupPosition: Int) = folders[groupPosition]
-            override fun getChild(groupPosition: Int, childPosition: Int) = groups[groupPosition][childPosition]
-            override fun getGroupId(groupPosition: Int) = groupPosition.toLong()
-            override fun getChildId(groupPosition: Int, childPosition: Int) = childPosition.toLong()
-            override fun hasStableIds() = false
-            override fun isChildSelectable(groupPosition: Int, childPosition: Int) = true
-            override fun getGroupView(groupPosition: Int, isExpanded: Boolean, convertView: View?, parent: ViewGroup): View {
-                val name = folders[groupPosition]
-                val title = FolderPaths.title(name).ifEmpty { "Без папки" }
-                val count = store.packNames.count { FolderPaths.contains(name, store.packFolder(it.first)) && (includeHidden || !store.isPackHidden(it.first)) }
-                return row().apply {
-                    setPadding(dp(FolderPaths.depth(name) * 16), 0, 0, 0)
-                    val heading = label("${if (isExpanded) "▾" else "▸"} $title · $count", 17f, jade, true).apply {
-                        setPadding(dp(8), dp(12), dp(8), dp(12)); minimumHeight = dp(56)
-                        contentDescription = "Папка: ${name.ifEmpty { title }}"
-                        ViewCompat.setStateDescription(this, if (isExpanded) "Развёрнута" else "Свёрнута")
-                        setOnClickListener {
-                            if (!expanded.add(name)) expanded.remove(name)
-                            refresh()
+                        0 -> folderNameDialog(title) { name ->
+                            store.renameFolder(path, name)
+                            relocate(path, FolderPaths.child(FolderPaths.parent(path), name))
                         }
-                    }
-                    addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-                    if (name.isNotEmpty()) addView(listIcon(R.drawable.ic_list_more, "Действия с папкой: $name") {
-                        MaterialAlertDialogBuilder(this@MainActivity).setTitle(name)
-                            .setItems(arrayOf("Переименовать папку", "Переместить папку", "Убрать папку, сохранить наборы")) { _, which ->
-                                dialog.dismiss()
-                                when (which) {
-                                    0 -> folderNameDialog(FolderPaths.title(name)) {
-                                        store.renameFolder(name, it)
-                                        manageLibrary(FolderPaths.child(FolderPaths.parent(name), it), includeHidden)
+                        1 -> {
+                            val targets = (listOf("") + store.folderNames).filterNot { FolderPaths.contains(path, it) }
+                            ScrollableDialogBuilder(this).setTitle("Переместить папку «$title»")
+                                .setItems(targets.map { it.ifEmpty { "В корень" } }.toTypedArray()) { _, index ->
+                                    try {
+                                        val parent = targets[index]
+                                        store.moveFolder(path, parent)
+                                        relocate(path, FolderPaths.child(parent, title))
+                                    } catch (e: IllegalArgumentException) {
+                                        message("Не удалось переместить", e.message.orEmpty())
                                     }
-                                    1 -> moveFolderDialog(name, includeHidden)
-                                    else -> try { store.removeFolder(name); render(); manageLibrary(FolderPaths.parent(name), includeHidden) }
-                                        catch (e: IllegalArgumentException) { message("Не удалось убрать папку", e.message ?: "") }
-                                }
-                            }.setNegativeButton("Отмена", null).show()
-                    }, LinearLayout.LayoutParams(dp(48), dp(48)))
-                    setOnDragListener { view, event ->
-                        val ids = (event.localState as? Set<*>)?.filterIsInstance<String>()?.toSet()
-                        if (ids.isNullOrEmpty() || ids.any { id -> store.packNames.none { it.first == id } }) false
-                        else when (event.action) {
-                            DragEvent.ACTION_DRAG_STARTED -> true
-                            DragEvent.ACTION_DRAG_ENTERED -> { view.setBackgroundColor(pale); true }
-                            DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> { view.setBackgroundColor(Color.TRANSPARENT); true }
-                            DragEvent.ACTION_DROP -> {
-                                store.movePacks(ids, name)
-                                chosen.clear(); expanded.addAll(FolderPaths.ancestors(name) + name)
-                                view.setBackgroundColor(Color.TRANSPARENT)
-                                tree.post { refresh(); render() }
-                                toast("Перемещено наборов: ${ids.size}")
-                                true
-                            }
-                            else -> true
+                                }.setNegativeButton("Отмена", null).create().showFolderAction()
+                        }
+                        else -> try {
+                            store.removeFolder(path)
+                            changed(FolderPaths.parent(path))
+                        } catch (e: IllegalArgumentException) {
+                            message("Не удалось убрать папку", e.message.orEmpty())
                         }
                     }
-                }
-            }
-            override fun getChildView(groupPosition: Int, childPosition: Int, isLastChild: Boolean,
-                convertView: View?, parent: ViewGroup): View {
-                val (id, name) = getChild(groupPosition, childPosition)
-                fun drag(view: View): Boolean {
-                    val ids = if (id in chosen) chosen.toSet() else setOf(id)
-                    return view.startDragAndDrop(ClipData.newPlainText("Наборы", ""), View.DragShadowBuilder(view), ids, 0)
-                }
-                return row().apply {
-                    setPadding(dp(20 + FolderPaths.depth(folders[groupPosition]) * 16), 0, 0, 0)
-                    addView(CheckBox(this@MainActivity).apply {
-                        minWidth = dp(48); minHeight = dp(56); buttonTintList = ColorStateList.valueOf(jade)
-                        contentDescription = "Выбрать набор: $name"; isChecked = id in chosen
-                        setOnCheckedChangeListener { _, checked ->
-                            if (checked) chosen.add(id) else chosen.remove(id)
-                            updateSelection()
+                }.setNegativeButton("Отмена", null).create().showFolderAction()
+        }
+
+        fun packActions(pack: LibraryPackRow) {
+            val hiddenAction = if (pack.hidden) "Показать" else "Скрыть"
+            ScrollableDialogBuilder(this).setTitle(pack.name)
+                .setItems(arrayOf("Переименовать / удалить", "Переместить в папку", hiddenAction)) { _, which ->
+                    when (which) {
+                        0 -> managePack(pack) { changed() }
+                        1 -> pickPackDestination(setOf(pack.id))
+                        2 -> try {
+                            voice.stop()
+                            store.setPackHidden(pack.id, !pack.hidden)
+                            changed()
+                        } catch (e: IllegalArgumentException) {
+                            message(if (pack.hidden) "Не удалось показать" else "Не удалось скрыть", e.message.orEmpty())
                         }
-                    }, LinearLayout.LayoutParams(dp(48), -2))
-                    addView(label(name + if (store.isPackHidden(id)) " · скрыт" else "", 16f, ink).apply {
-                        minimumHeight = dp(56); gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(4), dp(8), dp(4), dp(8))
-                        contentDescription = "Набор: $name"
-                        setOnClickListener { packActions(id, name) }
-                        setOnLongClickListener { drag(it) }
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(listIcon(R.drawable.ic_list_drag, "Перетащить набор: $name") { toast("Удерживайте, чтобы перетащить на папку") }.apply {
-                        setOnLongClickListener { drag(it) }
-                    }, LinearLayout.LayoutParams(dp(48), dp(48)))
-                }
-            }
+                    }
+                }.setNegativeButton("Назад", null).create().showFolderAction()
         }
-        tree.setAdapter(adapter)
-        tree.setOnGroupClickListener { _, _, index, _ ->
-            if (!rebuilding) { val path = folders[index]; if (!expanded.add(path)) expanded.remove(path); refresh() }
-            true
-        }
-        tree.setOnDragListener { _, event ->
-            if (event.localState !is Set<*>) false else {
-                if (event.action == DragEvent.ACTION_DRAG_LOCATION) {
-                    if (event.y < dp(56)) tree.smoothScrollBy(-dp(40), 120)
-                    else if (event.y > tree.height - dp(56)) tree.smoothScrollBy(dp(40), 120)
-                }
-                event.action != DragEvent.ACTION_DROP
-            }
-        }
+
+        move = button("Переместить выбранные (0)") { pickPackDestination(chosen.toSet()) }
+        box.add(move, 6)
         box.add(CheckBox(this).apply {
-            text = "Показывать скрытые наборы"; isChecked = includeHidden
-            minHeight = dp(48); buttonTintList = ColorStateList.valueOf(jade)
+            text = "Показывать скрытые наборы"
+            minHeight = dp(48)
+            buttonTintList = ColorStateList.valueOf(jade)
             setOnCheckedChangeListener { _, checked -> includeHidden = checked; refresh() }
         })
-        box.addView(tree, LinearLayout.LayoutParams(-1, minOf(dp(420), (resources.displayMetrics.heightPixels * 0.5f).toInt())))
-        refresh(); dialog.show()
+
+        fun dragTarget(row: View, path: String? = null) {
+            row.setOnDragListener { view, event ->
+                val ids = event.localState as? PackDrag ?: return@setOnDragListener false
+                when (event.action) {
+                    DragEvent.ACTION_DRAG_ENTERED -> if (path != null) view.setBackgroundColor(pale)
+                    DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> view.setBackgroundColor(Color.TRANSPARENT)
+                    DragEvent.ACTION_DRAG_LOCATION -> {
+                        val y = view.top + event.y
+                        if (y < dp(24)) tree.smoothScrollBy(-dp(40), 120)
+                        else if (y > tree.height - dp(24)) tree.smoothScrollBy(dp(40), 120)
+                    }
+                    DragEvent.ACTION_DROP -> {
+                        if (path == null) return@setOnDragListener false
+                        view.setBackgroundColor(Color.TRANSPARENT)
+                        tree.post {
+                            try {
+                                movePacks(ids.ids, path)
+                                toast("Перемещено наборов: ${ids.ids.size}")
+                            } catch (e: IllegalArgumentException) {
+                                message("Не удалось переместить", e.message.orEmpty())
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+
+        fun folderRow(path: String): View = row().apply {
+            addView(folderTreeHeading(path, path in expanded, (counts[path] ?: 0).toString()) {
+                if (!expanded.add(path)) expanded.remove(path)
+                refresh()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (path.isNotEmpty()) addView(listIcon(R.drawable.ic_list_more, "Действия с папкой: $path") {
+                folderActions(path)
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            dragTarget(this, path)
+        }
+
+        fun packRow(pack: LibraryPackRow): View {
+            val (id, name, path, hidden) = pack
+            fun drag(view: View): Boolean {
+                val ids = if (id in chosen) chosen.toSet() else setOf(id)
+                return view.startDragAndDrop(ClipData.newPlainText("Наборы", ""), View.DragShadowBuilder(view), PackDrag(ids), 0)
+            }
+            return row().apply {
+                setPadding(dp(32 + FolderPaths.depth(path) * 16), 0, 0, 0)
+                dragTarget(this)
+                addView(CheckBox(this@MainActivity).apply {
+                    minWidth = dp(48)
+                    minHeight = dp(56)
+                    buttonTintList = ColorStateList.valueOf(jade)
+                    contentDescription = "Выбрать набор: $name"
+                    isChecked = id in chosen
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) chosen.add(id) else chosen.remove(id)
+                        updateSelection()
+                    }
+                }, LinearLayout.LayoutParams(dp(48), -2))
+                addView(label(name + if (hidden) " · скрыт" else "", 16f, ink).apply {
+                    minimumHeight = dp(56)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    contentDescription = "Набор: $name"
+                    setOnClickListener { packActions(pack) }
+                    setOnLongClickListener { drag(it) }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(listIcon(R.drawable.ic_list_drag, "Перетащить набор: $name") {
+                    toast("Удерживайте, чтобы перетащить на папку")
+                }.apply { setOnLongClickListener { drag(it) } }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            }
+        }
+
+        adapter = FolderListAdapter(tree) { (path, pack) ->
+            if (pack == null) folderRow(path) else packRow(pack)
+        }
+        tree.adapter = adapter
+        box.add(tree.withDragScrollbar())
+        refresh()
+        dialog.show()
+    }
+
+    private data class PackDrag(val ids: Set<String>)
+
+    private data class LibraryPackRow(val id: String, val name: String, val folder: String, val hidden: Boolean)
+
+    private fun AlertDialog.showFolderAction() {
+        // Returning to the organizer should immediately restore its touch targets.
+        window?.setWindowAnimations(0)
+        show()
     }
 
     private fun folderNameDialog(initial: String = "", action: (String) -> Unit) {
         val box = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val name = field("Название папки", initial, box)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Папка").setView(box)
-            .setPositiveButton("Сохранить", null).setNegativeButton("Отмена") { _, _ -> manageLibrary() }.create()
+        val dialog = ScrollableDialogBuilder(this).setTitle("Папка").setView(box)
+            .setPositiveButton("Сохранить", null).setNegativeButton("Отмена", null).create()
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val value = name.text.toString().trim()
-            if (value.length !in 1..80) name.error = "Введите от 1 до 80 знаков"
-            else try { action(value); dialog.dismiss(); render() } catch (e: IllegalArgumentException) { name.error = e.message }
-        } }; dialog.show()
+            try {
+                val value = name.text.toString().trim()
+                require(value.length in 1..80) { "Введите от 1 до 80 знаков" }
+                action(value)
+                dialog.dismiss()
+            } catch (e: IllegalArgumentException) {
+                name.error = e.message
+            }
+        } }; dialog.showFolderAction()
     }
 
-    private fun moveFolderDialog(source: String, includeHidden: Boolean) {
-        val targets = listOf("") + store.folderNames.filterNot { FolderPaths.contains(source, it) }
-        MaterialAlertDialogBuilder(this).setTitle("Переместить папку «${FolderPaths.title(source)}»")
-            .setItems(targets.map { it.ifEmpty { "В корень" } }.toTypedArray()) { _, index ->
-                try {
-                    store.moveFolder(source, targets[index]); render()
-                    manageLibrary(FolderPaths.child(targets[index], FolderPaths.title(source)), includeHidden)
-                } catch (e: IllegalArgumentException) { message("Не удалось переместить", e.message ?: "") }
-            }.setNegativeButton("Отмена") { _, _ -> manageLibrary(source, includeHidden) }.show()
-    }
-
-    private fun movePacksDialog(ids: Set<String>) {
-        val folders = store.folderNames
-        MaterialAlertDialogBuilder(this).setTitle("Переместить наборы: ${ids.size}")
-            .setItems((listOf("Без папки", "＋ Новая папка") + folders).toTypedArray()) { _, index ->
-                if (index == 1) folderNameDialog { store.movePacks(ids, it); manageLibrary(it) }
-                else {
-                    val folder = if (index == 0) "" else folders[index - 2]
-                    store.movePacks(ids, folder); render(); manageLibrary(folder)
-                }
-            }.setNegativeButton("Отмена") { _, _ -> manageLibrary() }.show()
-    }
-
-    private fun managePack() {
+    private fun managePack(pack: LibraryPackRow, changed: () -> Unit) {
         val box = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
-        val name = field("Название набора", store.packName, box)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Набор слов").setView(box)
+        val name = field("Название набора", pack.name, box)
+        val dialog = ScrollableDialogBuilder(this).setTitle("Набор слов").setView(box)
             .setPositiveButton("Сохранить", null).setNegativeButton("Отмена", null)
             .setNeutralButton("Удалить набор") { _, _ ->
-                if (store.packNames.size == 1) message("Нельзя удалить", "Должен остаться хотя бы один набор.")
-                else MaterialAlertDialogBuilder(this).setTitle("Удалить «${store.packName}»?")
+                ScrollableDialogBuilder(this).setTitle("Удалить «${pack.name}»?")
                     .setMessage("Слова и прогресс этого набора будут удалены. Остальные наборы сохранятся.")
-                    .setPositiveButton("Удалить") { _, _ -> try { voice.stop(); store.deletePack(); render() } catch (e: IllegalArgumentException) { message("Нельзя удалить", e.message ?: "") } }.setNegativeButton("Отмена", null).show()
+                    .setPositiveButton("Удалить") { _, _ ->
+                        try {
+                            voice.stop()
+                            store.deletePack(pack.id)
+                            changed()
+                        } catch (e: IllegalArgumentException) {
+                            message("Нельзя удалить", e.message.orEmpty())
+                        }
+                    }.setNegativeButton("Отмена", null).create().showFolderAction()
             }.create()
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            try { store.renamePack(name.text.toString()); dialog.dismiss(); render() } catch (e: Exception) { name.error = e.message }
-        } }; dialog.show()
+            try {
+                store.renamePack(name.text.toString(), pack.id)
+                dialog.dismiss()
+                changed()
+            } catch (e: IllegalArgumentException) {
+                name.error = e.message
+            }
+        } }; dialog.showFolderAction()
     }
     private var libraryCardFilter = ""
 
     private fun library() {
-        heading("Ваши слова", "Отметьте слова, которые хотите учить.")
+        heading("Ваши слова")
         content.add(button("＋ Новый набор", true) { importHub() }, 12)
         content.add(button("Мои тексты") { reader().library() }, 8)
         practicePicker()
         content.add(button("Управление наборами и папками") { manageLibrary() }, 8)
         content.twoButtons(button("＋ Слово") { chooseEditingPack { editWord(null) } }, button("Файлы") {
-            MaterialAlertDialogBuilder(this).setTitle("Наборы слов").setItems(arrayOf("Создать набор с помощью ИИ / вставить ответ", "Импортировать файл", "Экспортировать набор")) { _, which ->
+            ScrollableDialogBuilder(this).setTitle("Наборы слов").setItems(arrayOf("Создать набор с помощью ИИ / вставить ответ", "Импортировать файл", "Экспортировать набор")) { _, which ->
                 when (which) {
                     0 -> importHub()
                     1 -> importFile.launch(arrayOf("*/*"))
@@ -2014,21 +2209,24 @@ class MainActivity : AppCompatActivity() {
         val entries = packs.flatMap { pack -> pack.words.map { word -> LibraryEntry(pack, word, sharedPacks[SharedWords.identity(word)].orEmpty()) } }
         var selectedCount = entries.count { it.selected }
         fun selectionText() = "Выбрано $selectedCount из ${entries.size}"
-        content.add(label("Отметьте отдельно: «Узнаю слово» — знание значения, пиньиня и произношения; «Умею писать» — написание по памяти. Отмеченные навыки вернутся на повторение завтра. У одинаковых слов прогресс общий во всех наборах. Выбор «Учить» остаётся отдельным; в совместной практике слово появляется один раз.", 13f, muted), 12)
+        content.add(label("Отмеченные навыки вернутся на повторение завтра. У одинаковых карточек в разных наборах общий прогресс.", 13f, muted), 12)
         val selectedLabel = label(selectionText(), 14f, jade)
         content.add(selectedLabel, 16)
-        val searchBar = column().apply {
-            val side = dp(if (tablet) 24 else 18)
-            setPadding(side, dp(8), side, 0)
+        val searchBar = column()
+        val search = searchField("Найти слово, пиньинь или перевод", libraryCardFilter, searchBar, floating = true).apply {
+            tag = librarySearchInputTag
+            isCursorVisible = false
         }
-        val search = searchField("Найти слово, пиньинь или перевод", libraryCardFilter, searchBar)
         search.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_SEARCH) false else {
                 hideLibrarySearchKeyboard(search)
                 true
             }
         }
-        val status = label("", 14f, muted).apply { visibility = View.GONE }
+        val status = label("", 14f, muted).apply {
+            visibility = View.GONE
+            setPadding(dp(16), 0, dp(16), 0)
+        }
         searchBar.add(status, 4)
         val owner = store
         val savedEntries = entries.associateBy { VocabularyReference(it.pack.id, it.word.id) }.toMutableMap()
@@ -2051,8 +2249,8 @@ class MainActivity : AppCompatActivity() {
                             selectedLabel.text = selectionText()
                             selectionLabel?.text = "${store.selectedStudyWords.size} слов"
                         }, onKnowledgeChanged = { word, category, checked ->
-                            val identity = SharedWords.identity(word)
-                            savedEntries.values.filter { SharedWords.identity(it.word) == identity }.forEach { entry ->
+                            val identity = owner.progressIdentity(word)
+                            savedEntries.values.filter { owner.progressIdentity(it.word) == identity }.forEach { entry ->
                                 if (category == WordKnowledge.RECOGNITION) entry.recognized = checked else entry.writable = checked
                             }
                             notifyDataSetChanged()
@@ -2165,8 +2363,27 @@ class MainActivity : AppCompatActivity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(search.windowToken, 0)
     }
 
-    private data class LibraryCardResult(val word: Word, val saved: LibraryEntry? = null,
-        val dictionary: DictionaryResult? = null)
+    private class LibraryCardResult(val word: Word, val saved: LibraryEntry? = null,
+        val dictionary: DictionaryResult? = null) {
+        class Display(val reading: String, val title: String, val meaning: String, val packLabel: String)
+
+        val display by lazy(LazyThreadSafetyMode.NONE) {
+            val reading = word.numbered.ifBlank { word.pinyin }
+            val matching = dictionary?.let { result ->
+                val readingKey = dictionaryReadingKey(reading)
+                result.definitions.filter {
+                    it.entry.pinyin.isBlank() || dictionaryReadingKey(it.entry.pinyin) == readingKey
+                }
+            }.orEmpty()
+            val userMeaning = word.meanings.joinToString(" / ").takeUnless { it.isBlank() }.orEmpty()
+            val meaning = if (matching.isEmpty()) userMeaning else
+                (listOf(userMeaning) + matching.distinctBy { it.source }.mapNotNull { it.entry.meanings.firstOrNull() })
+                    .filter { it.isNotBlank() }.distinct().joinToString("\n")
+            val packLabel = if (saved == null) matching.map { it.source.label }.distinct().joinToString(" / ")
+                else saved.pack.name + if (saved.sharedPacks.size > 1) "\nОбщий прогресс: ${saved.sharedPacks.joinToString(", ")}" else ""
+            Display(reading, "${word.hanzi}   ${word.pinyin.ifBlank { readingLabel(reading) }}", meaning, packLabel)
+        }
+    }
 
     private class LibraryEntry(val pack: StudyStore.LibraryPack, val word: Word, val sharedPacks: List<String>,
         val inPractice: Boolean = true) {
@@ -2251,30 +2468,32 @@ class MainActivity : AppCompatActivity() {
 
         fun bind(value: LibraryCardResult) {
             binding = true
-            result = value
             val entry = value.saved
-            val word = value.word
-            val reading = word.numbered.ifBlank { word.pinyin }
-            val readingKey = dictionaryReadingKey(reading)
-            val definitions = value.dictionary?.definitions.orEmpty()
-            val matching = definitions.filter {
-                it.entry.pinyin.isBlank() || dictionaryReadingKey(it.entry.pinyin) == readingKey
+            if (!::result.isInitialized || result !== value) {
+                result = value
+                val display = value.display
+                val hanzi = value.word.hanzi
+                if (packLabel.text != display.packLabel) packLabel.text = display.packLabel
+                title.text = display.title
+                meaning.text = display.meaning
+                listen.isEnabled = display.reading.isNotBlank()
+                details.contentDescription = "Подробнее · $hanzi"
+                strokes.contentDescription = "Порядок черт · $hanzi"
+                selected.visibility = if (entry?.inPractice == true) View.VISIBLE else View.GONE
+                val savedVisibility = if (entry == null) View.GONE else View.VISIBLE
+                edit.visibility = savedVisibility
+                skills.visibility = savedVisibility
+                known.forEach { it.visibility = savedVisibility }
+                if (entry != null) {
+                    selected.contentDescription = "Учить $hanzi · ${entry.pack.name}"
+                    WordKnowledge.entries.forEachIndexed { index, category ->
+                        known[index].contentDescription = "${category.title}: $hanzi · ${entry.pack.name}"
+                    }
+                }
             }
-            packLabel.text = if (entry == null) matching.map { it.source.label }.distinct().joinToString(" / ")
-                else entry.pack.name + if (entry.sharedPacks.size > 1) "\nОбщий прогресс: ${entry.sharedPacks.joinToString(", ")}" else ""
-            title.text = "${word.hanzi}   ${word.pinyin.ifBlank { readingLabel(reading) }}"
-            meaning.text = (listOf(word.meanings.joinToString(" / ")) + matching.distinctBy { it.source }
-                .mapNotNull { it.entry.meanings.firstOrNull() }).filter { it.isNotBlank() }.distinct().joinToString("\n")
-            listen.isEnabled = reading.isNotBlank()
-            details.contentDescription = "Подробнее · ${word.hanzi}"
-            strokes.contentDescription = "Порядок черт · ${word.hanzi}"
-            selected.visibility = if (entry?.inPractice == true) View.VISIBLE else View.GONE
-            (listOf(edit, skills) + known).forEach { it.visibility = if (entry == null) View.GONE else View.VISIBLE }
             if (entry != null) {
-                selected.contentDescription = "Учить ${word.hanzi} · ${entry.pack.name}"
                 selected.isChecked = entry.selected
                 WordKnowledge.entries.forEachIndexed { index, category ->
-                    known[index].contentDescription = "${category.title}: ${word.hanzi} · ${entry.pack.name}"
                     known[index].isChecked = if (category == WordKnowledge.RECOGNITION) entry.recognized else entry.writable
                 }
             }
@@ -2282,13 +2501,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun stats() {
-        heading("Прогресс", "Прогресс по словам, отмеченным в разделе «Слова».")
+        heading("Прогресс")
         val words = store.selectedStudyWords
         val engine = store.selectionEngine
-        val knowledgeTasks = engine.tasks(words, false, store.audioEnabled)
-        val all = ListeningAvailability.filter(knowledgeTasks, words, store.audioProvider)
-        val writing = engine.tasks(words, true, false)
-        val tasks = all + writing
+        val knowledgeTasks = ListeningAvailability.filter(engine.tasks(words, false, store.audioEnabled), words, store.audioProvider)
+        val tasks = knowledgeTasks + engine.tasks(words, true, false)
         val problematic = store.hardReviewTasks(tasks, engine)
         content.add(button("Практиковать трудные слова", true) { chooseHardReview(selectedReview = true) }, 12)
         activityStatistics(store.activitySummary())
@@ -2298,20 +2515,11 @@ class MainActivity : AppCompatActivity() {
         val learned = tasks.groupBy { it.wordId }.values.count { wordTasks -> wordTasks.all { engine.peek(it).mastered } }
         val now = System.currentTimeMillis()
         val due = tasks.count { engine.peek(it).due in 1L..now }
-        summary.add(label("Введено: $introduced · Слов изучено: $learned\nНавыков закреплено: ${tasks.count { engine.peek(it).mastered }} · Повторений пора: $due", 17f), 12)
-        summary.add(label("Знание: ${all.count { engine.peek(it).mastered }} / ${all.size}", 20f, jade, true), 20)
-        summary.add(progress(all, engine), 12)
-        summary.add(label("Написание: ${writing.count { engine.peek(it).mastered }} / ${writing.size}", 20f, jade, true), 20)
-        summary.add(progress(writing, engine), 12)
-        tasks.groupBy { it.skill }.entries.sortedBy { it.key }.forEach { (skill, skillTasks) ->
-            val states = skillTasks.map(engine::peek)
-            summary.add(label("${skill.title}: закреплено ${states.count { it.mastered }}/${states.size} · трудных ${states.count { it.errors > 0 && !it.mastered }} · ошибок ${states.sumOf { it.errors }}/${states.sumOf { it.attempts }}", 14f), 8)
-        }
+        summary.add(label("Введено: $introduced · Слов изучено: $learned\nНавыков закреплено: ${tasks.count { engine.peek(it).mastered }} из ${tasks.size} · К повторению: $due", 17f), 12)
+        summary.add(progress(tasks, engine), 12)
         content.add(summary, 20)
-        content.add(label("Что сложнее запомнить", 22f, ink, true), 24)
-        content.add(label("Здесь задания с ошибками. Чем чаще вы ошибаетесь и чем короче серия верных ответов, тем выше задание в списке. Закреплённые задания исчезают из списка.", 13f, muted), 8)
         val wordsById = words.associateBy { it.id }
-        val pairs = all.flatMap { task ->
+        val pairs = knowledgeTasks.flatMap { task ->
             val word = wordsById.getValue(task.wordId)
             engine.peek(task).confusions.entries.filterNot { word.acceptsForm(it.key) }.map { Triple(word, it.key, it.value) }
         }.sortedByDescending { it.third }
@@ -2319,21 +2527,18 @@ class MainActivity : AppCompatActivity() {
             content.add(label("Часто путаю", 22f, ink, true), 16)
             pairs.take(20).forEach { (word, wrong, count) -> content.add(label("${word.hanzi} ↔ $wrong · $count ошибок", 17f), 6) }
             content.add(button("Практиковать похожие знаки") {
-                val focus = all.filter { task -> engine.peek(task).confusions.keys.any { !wordsById.getValue(task.wordId).acceptsForm(it) } }
+                val focus = knowledgeTasks.filter { task -> engine.peek(task).confusions.keys.any { !wordsById.getValue(task.wordId).acceptsForm(it) } }
                 val partners = focus.flatMap { task ->
                     val wrong = engine.peek(task).confusions.keys
                     words.filter { word -> word.writtenForms.any { it in wrong } }.map { Task(it.id, task.skill) }
                 }
-                val valid = all.toSet()
+                val valid = knowledgeTasks.toSet()
                 startShort(false, (focus + partners).distinct().filter { it in valid }, packReview = true, selectedReview = true)
             }, 12)
         }
-        if (problematic.isEmpty()) content.add(label("Среди выбранных слов пока нет трудных заданий для повторения.", 15f, muted), 12)
+        content.add(label("Что сложнее запомнить", 22f, ink, true), 24)
+        if (problematic.isEmpty()) content.add(label("Трудных заданий пока нет.", 15f, muted), 12)
         if (problematic.size > 100) content.add(label("Показаны 100 самых сложных заданий.", 13f, muted), 10)
-        val excluded = words.size * (if (store.audioEnabled) 9 else 7) - knowledgeTasks.size
-        val footer = if (excluded > 0) column().apply {
-            add(label("Исключено неоднозначных направлений: $excluded. Одинаковое произношение или перевод не должны заставлять вас угадывать.", 14f, muted), 20)
-        } else null
         val difficult = problematic.take(100).map { task ->
             DifficultWord(wordsById.getValue(task.wordId), task.skill, engine.peek(task).copy())
         }
@@ -2360,7 +2565,7 @@ class MainActivity : AppCompatActivity() {
                 return line
             }
         }
-        installSectionList("stats", adapter, footer)
+        installSectionList("stats", adapter)
     }
 
     private fun chooseHardReview(selectedReview: Boolean = false) {
@@ -2391,10 +2596,7 @@ class MainActivity : AppCompatActivity() {
             }
             dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = count > 0
         }
-        if (packHeading != null) {
-            box.add(packHeading)
-            box.add(label("Отметьте один или несколько наборов для повторения.", 14f, muted), 4)
-        }
+        packHeading?.let { box.add(it) }
         packs.forEach { (id, name) ->
             box.add(CheckBox(this).apply {
                 text = store.packLabel(id, name); isChecked = id in chosenPacks
@@ -2418,8 +2620,8 @@ class MainActivity : AppCompatActivity() {
             })
         }
         box.add(summary, 12)
-        dialog = MaterialAlertDialogBuilder(this).setTitle("Трудные слова")
-            .setView(ScrollView(this).apply { addView(box) })
+        dialog = ScrollableDialogBuilder(this).setTitle("Трудные слова")
+            .setView(ScrollView(this).apply { addView(box) }.withDragScrollbar())
             .setPositiveButton("Начать", null).setNegativeButton("Отмена", null).create()
         dialog.setOnShowListener {
             refresh()
@@ -2461,8 +2663,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         fun bind(item: DifficultWord?) {
-            bound = item
             view.visibility = if (item == null) View.INVISIBLE else View.VISIBLE
+            if (bound === item) return
+            bound = item
             title.text = item?.word?.let { "${it.hanzi}  ·  ${it.pinyin}" }.orEmpty()
             skill.text = item?.let { "${it.word.meanings.joinToString(" / ")}\n${it.skill.title}" }.orEmpty()
             result.text = item?.progress?.let { p ->
@@ -2474,14 +2677,14 @@ class MainActivity : AppCompatActivity() {
         heading("Настройки")
         content.add(button("Новых слов в день: ${store.dailyNewWords}") {
             val limits = listOf(0, 3, 5, 10, 20)
-            MaterialAlertDialogBuilder(this).setTitle("Сколько новых слов вводить в день?")
+            ScrollableDialogBuilder(this).setTitle("Сколько новых слов вводить в день?")
                 .setSingleChoiceItems(limits.map { if (it == 0) "0 — только знакомые слова" else "$it слов" }.toTypedArray(), limits.indexOf(store.dailyNewWords)) { dialog, which ->
                     store.dailyNewWords = limits[which]; store.save(); dialog.dismiss(); render()
                 }.setNegativeButton("Отмена", null).show()
         }, 12)
         content.add(button("Цель запоминания: ${kotlin.math.round(store.desiredRetention * 100).toInt()}%") {
             val targets = listOf(0.85, 0.90, 0.95)
-            MaterialAlertDialogBuilder(this).setTitle("Вероятность вспомнить к сроку повторения")
+            ScrollableDialogBuilder(this).setTitle("Вероятность вспомнить к сроку повторения")
                 .setSingleChoiceItems(arrayOf("85% — меньше повторений", "90% — рекомендуется", "95% — больше повторений"),
                     targets.indices.minByOrNull { kotlin.math.abs(targets[it] - store.desiredRetention) } ?: 1) { dialog, which ->
                     store.desiredRetention = targets[which]; store.save(); dialog.dismiss(); render()
@@ -2502,7 +2705,6 @@ class MainActivity : AppCompatActivity() {
         account.add(label(auth.currentUser?.email ?: "Без аккаунта", 16f, jade), 12)
         syncStatusLabel = label(syncStatus, 14f, muted)
         account.add(syncStatusLabel!!, 8)
-        account.add(label("Доступ запоминается для аккаунта. После обновления или повторного входа пароль доступа больше не нужен. При первом включении подтвердите почту и введите пароль доступа.", 14f, muted), 10)
         if (profileUid == null) {
             account.add(label("Ваши локальные наборы и результаты присоединятся к первому аккаунту на этом устройстве.", 14f, muted), 10)
             account.add(button("Войти / создать аккаунт", true) { accountDialog() }, 14)
@@ -2525,7 +2727,7 @@ class MainActivity : AppCompatActivity() {
                 if (!store.syncAccess.hasAccess) account.add(button("Проверить прежний доступ") { accessRestoreUid = null; connectCloud(); render() }.apply { isEnabled = verified }, 8)
             }
             account.add(button("Выйти из аккаунта") {
-                MaterialAlertDialogBuilder(this).setTitle("Выйти из аккаунта?")
+                ScrollableDialogBuilder(this).setTitle("Выйти из аккаунта?")
                     .setMessage("Наборы, тексты и прогресс останутся на устройстве. Доступ к синхронизации сохранится для этого аккаунта; повторно вводить пароль доступа не потребуется.")
                     .setPositiveButton("Выйти") { _, _ -> auth.signOut() }.setNegativeButton("Отмена", null).show()
             }, 8)
@@ -2534,7 +2736,7 @@ class MainActivity : AppCompatActivity() {
         accountColumn.add(account, 20)
         val backup = card()
         backup.add(label("Резервная копия", 21f, ink, true))
-        backup.add(label("Все наборы, выбранные слова и результаты с расписанием повторения — в одном файле. Переносите его на другое устройство без аккаунта и пароля синхронизации. Импорт объединяет данные; ничего не удаляется. Пароли, аккаунт и настройки устройства в файл не входят.", 14f, muted), 10)
+        backup.add(label("В копию входят наборы, выбор слов, прогресс и расписание повторений. Файл можно перенести на другое устройство без входа в аккаунт.", 14f, muted), 10)
         backup.add(button("Экспорт всех данных", true) { exportBackupFile.launch("chinlearn-backup.json") }, 12)
         backup.add(button("Импорт и объединение") { importBackupFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, 8)
         accountColumn.add(backup, 16)
@@ -2548,7 +2750,6 @@ class MainActivity : AppCompatActivity() {
             text = "Произносить слово после ответа"; textSize = 16f; setTextColor(ink); minHeight = dp(56); isChecked = store.speakAfterAnswer
             setOnCheckedChangeListener { _, checked -> store.speakAfterAnswer = checked; store.save() }
         }, 12)
-        audio.add(label("После любого ответа, включая ошибку и самооценку письма. Используется выбранный ниже голос. Эта настройка не зависит от аудиозаданий.", 13f, muted), 6)
         audio.add(label("Источник произношения", 15f, muted), 16)
         val group = RadioGroup(this)
         val system = RadioButton(this).apply { id = View.generateViewId(); text = "Китайский голос устройства"; minHeight = dp(52); setTextColor(ink) }
@@ -2564,7 +2765,7 @@ class MainActivity : AppCompatActivity() {
             play(Word("voice-check", "你好", "nǐ hǎo", "ni3 hao3", listOf("привет"), emptyList()))
         }, 12)
         audio.add(button("Восстановить звук Hanping") {
-            MaterialAlertDialogBuilder(this).setTitle("Если Hanping не слышно")
+            ScrollableDialogBuilder(this).setTitle("Если Hanping не слышно")
                 .setMessage("Уведомление Hanping не гарантирует, что звук воспроизводится. Если его аудиослужба зависает, выберите голос устройства: он будет использоваться и после ответа. Hanping останется доступен для поиска слов.\n\nДля временного восстановления записей откройте настройки Hanping и нажмите «Остановить». Не очищайте данные. Зависание может повториться.")
                 .setPositiveButton("Голос устройства") { _, _ ->
                     voice.stop(); store.audioProvider = "system"; store.save()
@@ -2576,7 +2777,6 @@ class MainActivity : AppCompatActivity() {
                     catch (_: Exception) { toast("Откройте настройки Android → Приложения → Hanping") }
                 }.setNegativeButton("Отмена", null).show()
         }, 10)
-        audio.add(label("Если уведомление Hanping появляется без звука, выберите голос устройства. Chinlearn не может проверить, слышна ли запись Hanping, или автоматически перезапустить его. Выбор голоса не влияет на поиск слов в словаре.", 13f, muted), 12)
         audio.add(button("Настройки голоса Android") { try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (_: Exception) { toast("Откройте системные настройки → Язык → Синтез речи") } }, 10)
         audio.add(label("Для работы без интернета скачайте китайский голос в Android. Доступность и качество зависят от установленного движка. Hanping использует свои голоса; замедление для него не применяется.", 13f, muted), 14)
         optionsColumn.add(audio, 20)
@@ -2607,11 +2807,15 @@ class MainActivity : AppCompatActivity() {
         val confirmationLayout = confirmation.parent.parent as TextInputLayout
         confirmationLayout.visibility = View.GONE
         var creatingAccount = false
-        val result = label("Для нового аккаунта: пароль от 6 символов.", 13f, muted)
+        val result = label("", 13f, muted).apply {
+            visibility = View.GONE
+            doAfterTextChanged { visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE }
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         box.add(result, 10)
         val reset = button("Забыли пароль?") { }
         box.add(reset, 10)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Вход в Chinlearn").setView(ScrollView(this).apply { addView(box) })
+        val dialog = ScrollableDialogBuilder(this).setTitle("Вход в Chinlearn").setView(ScrollView(this).apply { addView(box) }.withDragScrollbar())
             .setPositiveButton("Войти", null).setNeutralButton("Создать аккаунт", null)
             .setNegativeButton("Отмена", null).create()
         dialog.setOnShowListener {
@@ -2658,7 +2862,7 @@ class MainActivity : AppCompatActivity() {
                 dialog.setTitle(if (creatingAccount) "Создать аккаунт" else "Вход в Chinlearn")
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = if (creatingAccount) "Зарегистрироваться" else "Войти"
                 dialog.getButton(AlertDialog.BUTTON_NEUTRAL).text = if (creatingAccount) "Уже есть аккаунт" else "Создать аккаунт"
-                result.text = if (creatingAccount) "Введите пароль от 6 символов дважды." else "Введите почту и пароль."
+                result.text = if (creatingAccount) "Пароль от 6 символов." else ""
             }
             reset.setOnClickListener {
                 val address = email.text.toString().trim()
@@ -2684,7 +2888,7 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             (parent.parent as TextInputLayout).endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
         }
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Включить синхронизацию")
+        val dialog = ScrollableDialogBuilder(this).setTitle("Включить синхронизацию")
             .setView(box).setPositiveButton("Включить", null).setNegativeButton("Отмена", null).create()
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (uid != profileUid || auth.currentUser?.isEmailVerified != true) { dialog.dismiss(); return@setOnClickListener }
@@ -2749,7 +2953,7 @@ class MainActivity : AppCompatActivity() {
             else -> "Не удалось войти: ${error?.localizedMessage ?: "повторите попытку"}"
         }
     }
-    private fun field(title: String, initial: String, parent: LinearLayout): TextInputEditText {
+    private fun field(title: String, initial: String, parent: LinearLayout, multiline: Boolean = false): TextInputEditText {
         val layout = TextInputLayout(this).apply {
             hint = title
             val neutral = ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_hovered), intArrayOf()), intArrayOf(Color.LTGRAY, jade, muted, Color.rgb(142, 146, 137)))
@@ -2758,13 +2962,26 @@ class MainActivity : AppCompatActivity() {
             hintTextColor = ColorStateList.valueOf(jade)
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE; setBoxCornerRadii(dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat()) }
         val input = TextInputEditText(layout.context).apply { textSize = 17f; setTextColor(ink); setText(initial); minHeight = dp(56); maxLines = 4; inputType = InputType.TYPE_CLASS_TEXT }
-        layout.addView(input); parent.add(layout, 14)
+        layout.addView(input)
+        parent.add(if (multiline) layout.withDragScrollbar(target = input) else layout, 14)
         return input
     }
-    private fun searchField(hint: String, initial: String, parent: LinearLayout): TextInputEditText {
-        val input = field(hint, initial, parent)
-        val layout = parent.getChildAt(parent.childCount - 1) as TextInputLayout
+    private fun searchField(hint: String, initial: String, parent: LinearLayout, floating: Boolean = false): TextInputEditText {
+        val input = if (floating) TextInputEditText(this).apply {
+            background = null
+            this.hint = hint
+            setText(initial)
+            setTextColor(ink)
+            setHintTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(jade, muted)
+            ))
+            textSize = 16f
+            inputType = InputType.TYPE_CLASS_TEXT
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(16), dp(6), 0, dp(6))
+        } else field(hint, initial, parent)
         input.setSingleLine(true)
+        if (floating) input.minHeight = dp(48)
         input.imeOptions = EditorInfo.IME_ACTION_SEARCH
         input.setSelection(input.length())
 
@@ -2774,10 +2991,14 @@ class MainActivity : AppCompatActivity() {
             input.requestFocus()
             input.text?.clear()
         }
-        val outer = layout.layoutParams
-        parent.removeView(layout)
+        val editor = if (floating) input else parent.getChildAt(parent.childCount - 1).also(parent::removeView)
+        val outer = editor.layoutParams ?: LinearLayout.LayoutParams(-1, -2)
         parent.addView(FrameLayout(this).apply {
-            addView(layout, FrameLayout.LayoutParams(-1, -2))
+            if (floating) {
+                background = floatingBarBackground()
+                elevation = dp(3).toFloat()
+            }
+            addView(editor, FrameLayout.LayoutParams(-1, -2))
             addView(clear, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
         }, outer)
 
@@ -2807,8 +3028,8 @@ class MainActivity : AppCompatActivity() {
         form.add(label(if (original == null) "Не менее 3 неверных вариантов."
             else "Не менее 3 неверных вариантов. Изменение карточки сбрасывает её учебный прогресс.", 13f, muted), 12)
         val scroll = ScrollView(this).apply { addView(form) }
-        val dialog = MaterialAlertDialogBuilder(this).setTitle(if (original == null) "Новое слово" else "Изменить слово")
-            .setView(scroll).setPositiveButton("Сохранить", null).setNegativeButton("Отмена", null)
+        val dialog = ScrollableDialogBuilder(this).setTitle(if (original == null) "Новое слово" else "Изменить слово")
+            .setView(scroll.withDragScrollbar()).setPositiveButton("Сохранить", null).setNegativeButton("Отмена", null)
         if (original != null) dialog.setNeutralButton("Удалить", null)
         val shown = dialog.create()
         shown.setOnShowListener {
@@ -2828,7 +3049,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (original != null) shown.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                MaterialAlertDialogBuilder(this).setTitle("Удалить ${original.hanzi}?").setMessage("Карточка и её статистика будут удалены.")
+                ScrollableDialogBuilder(this).setTitle("Удалить ${original.hanzi}?").setMessage("Карточка и её статистика будут удалены.")
                     .setPositiveButton("Удалить") { _, _ ->
                         if (store.words.size == 1) { toast("Оставьте хотя бы одну карточку"); return@setPositiveButton }
                         store.invalidatePractice(); store.words.removeAll { it.id == original.id }; store.selected.remove(original.id)
@@ -2889,7 +3110,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         val packs = owner.packNames
         val labels = packs.map { (id, name) -> owner.packLabel(id, name) }
-        track(MaterialAlertDialogBuilder(this).setTitle("Выберите набор")
+        track(ScrollableDialogBuilder(this).setTitle("Выберите набор")
             .setItems(labels.toTypedArray()) { _, index ->
                 val id = packs[index].first
                 val name = labels[index]
@@ -2914,13 +3135,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dictionary(word: Word) {
-        MaterialAlertDialogBuilder(this).setTitle("Открыть ${word.hanzi}").setItems(arrayOf("Pleco", "Hanping")) { _, which -> ExternalDictionary(this).lookup(word.hanzi, which == 0)?.let { toast(it) } }.show()
+        ScrollableDialogBuilder(this).setTitle("Открыть ${word.hanzi}").setItems(arrayOf("Pleco", "Hanping")) { _, which -> ExternalDictionary(this).lookup(word.hanzi, which == 0)?.let { toast(it) } }.show()
     }
     private fun strokeOrder(word: Word) {
         voice.stop()
         startActivity(StrokeOrderActivity.intent(this, word.writtenForms, word.pinyin))
     }
-    private fun message(title: String, body: String) { MaterialAlertDialogBuilder(this).setTitle(title).setMessage(body).setPositiveButton("Понятно", null).show() }
+    private fun message(title: String, body: String) { ScrollableDialogBuilder(this).setTitle(title).setMessage(body).setPositiveButton("Понятно", null).show() }
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
         val output = java.io.ByteArrayOutputStream()

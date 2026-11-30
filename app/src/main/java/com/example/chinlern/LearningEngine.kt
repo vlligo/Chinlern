@@ -201,15 +201,28 @@ class LearningEngine(val progress: MutableMap<String, Progress> = mutableMapOf()
         }
     }
 
-    fun next(tasks: List<Task>, random: Random = Random.Default, now: Long = System.currentTimeMillis()): Task? {
+    fun hasDue(tasks: List<Task>, now: Long): Boolean {
+        var checkSiblingSpacing = false
+        for (task in tasks) {
+            val state = progress[task.key]
+            if ((state?.due ?: 0L) > now) continue
+            if (state != null && (state.attempts > 0 || state.mastered || state.memory != null)) return true
+            checkSiblingSpacing = true
+        }
+        return checkSiblingSpacing && dueSchedule(tasks).values.any { it <= now }
+    }
+
+    fun next(tasks: List<Task>, random: Random = Random.Default, now: Long = System.currentTimeMillis(),
+             extraNewTasks: Set<String> = emptySet()): Task? {
         val due = dueSchedule(tasks).filterValues { it <= now }.keys.toList()
         if (due.isEmpty()) return null
         // Learning/relearning first, then scheduled reviews, then never-attempted skills.
         fun priority(t: Task): Int {
-            val p = progress[t.key] ?: return 2
+            val p = progress[t.key]
             return when {
-                p.memory?.phase == Fsrs.Phase.LEARNING || p.memory?.phase == Fsrs.Phase.RELEARNING -> 0
-                p.attempts > 0 || p.mastered -> 1
+                p?.memory?.phase == Fsrs.Phase.LEARNING || p?.memory?.phase == Fsrs.Phase.RELEARNING -> 0
+                p != null && (p.attempts > 0 || p.mastered) -> 1
+                extraNewTasks.isNotEmpty() && t.key in extraNewTasks -> 3
                 else -> 2
             }
         }

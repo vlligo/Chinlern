@@ -36,7 +36,7 @@ class DictionaryScreenTest {
             onView(withText(startsWith("行 · xíng"))).perform(click())
             onView(withText("xíng")).check(matches(isDisplayed()))
             onView(withText("Убрать закладку")).perform(scrollToLibraryControl(), click())
-            pressBack()
+            onView(withContentDescription("Закрыть")).check(matches(isCompletelyDisplayed())).perform(click())
             pressBack()
             librarySearchField().check(matches(withText("行")))
         }

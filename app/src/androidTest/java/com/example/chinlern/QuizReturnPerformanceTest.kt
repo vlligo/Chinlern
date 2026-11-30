@@ -87,6 +87,36 @@ class QuizReturnPerformanceTest {
     private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
 
+    @Test fun submittingAnAnswerShowsFeedbackOnTheNextFrameWithManyPacks() {
+        fixture()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            repeat(4) { iteration ->
+                draw(scenario) { activity ->
+                    val data = store(activity)
+                    data.route = "quiz"
+                    data.writing = true
+                    data.clearQuestion()
+                    data.current = data.tasks()[iteration]
+                    data.revealed = true
+                    render(activity)
+                }
+                var showedFeedback = false
+                val result = draw(scenario, onFrame = { activity ->
+                    showedFeedback = views(activity.window.decorView).filterIsInstance<TextView>()
+                        .any { it.isShown && it.text == "✓  Верно" }
+                }) { activity ->
+                    val remember = views(activity.window.decorView).filterIsInstance<TextView>()
+                        .single { it.isShown && it.text == "Помню" }
+                    assertTrue(remember.performClick())
+                }
+                assertTrue("The answer frame must show feedback", showedFeedback)
+                scenario.onActivity { assertTrue(store(it).canIgnoreAnswer) }
+                android.util.Log.i("QuizReturnPerformance",
+                    "submit $iteration: handler=${result.first} ms, frame=${result.second} ms")
+            }
+        }
+    }
+
     @Test fun firstLearnFrameIsFreshAndDoesNotBuildHiddenSections() {
         fixture()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -104,7 +134,7 @@ class QuizReturnPerformanceTest {
             assertEquals("Only the visible destination belongs in its first frame", setOf("learn"), prepared)
             scenario.onActivity { activity ->
                 assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                    .any { it.text.startsWith("Ответов сегодня: $expectedToday.") })
+                    .any { it.text == "Ответов сегодня: $expectedToday" })
                 val host = MainActivity::class.java.getDeclaredField("pageHost")
                     .apply { isAccessible = true }.get(activity) as SectionSwipeLayout
                 // Jump before deferred preparation runs: the selected screen must be ready now.

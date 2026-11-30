@@ -59,9 +59,13 @@ class VocabularyLookup(private val entries: List<Entry>) {
         return (matches.filter { key in it.forms } + matches.filterNot { key in it.forms }).map { it.entry }
     }
 
-    fun memberships(word: Word): List<String> = entries.filter {
-        SharedWords.identity(it.word) == SharedWords.identity(word)
-    }.map { it.packName }.distinct()
+    private val progressIdentities by lazy { SharedWords.progressIdentities(entries.map { SharedWords.identity(it.word) }) }
+
+    fun memberships(word: Word): List<String> {
+        val identity = progressIdentities[SharedWords.identity(word)] ?: return emptyList()
+        return entries.filter { progressIdentities[SharedWords.identity(it.word)] == identity }
+            .map { it.packName }.distinct()
+    }
 
     private fun normalize(value: String) = Normalizer.normalize(value, Normalizer.Form.NFC)
         .lowercase(Locale.ROOT).trim().replace('ё', 'е')

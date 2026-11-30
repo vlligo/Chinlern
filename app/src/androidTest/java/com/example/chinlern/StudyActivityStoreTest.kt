@@ -23,7 +23,7 @@ class StudyActivityStoreTest {
         var store = StudyStore(context)
         val word = store.words.first()
         store.introduce(word)
-        store.beginExtraStudy(false, true); store.nextQuestion(); store.recordAnswer(true)
+        store.writing = true; store.nextQuestion(); store.recordAnswer(true)
         store = StudyStore(context)
         assertEquals(1, summary(store).streak)
         assertEquals(1L, summary(store).writing)
@@ -37,7 +37,7 @@ class StudyActivityStoreTest {
         val store = StudyStore(context)
         val word = store.words.first()
         store.introduce(word)
-        store.beginExtraStudy(false, true); store.nextQuestion(); store.recordAnswer(true)
+        store.writing = true; store.nextQuestion(); store.recordAnswer(true)
         store.leaveSession()
         store.importPack("Duplicate", listOf(word))
         assertEquals(1L, summary(store).answers)
@@ -51,7 +51,7 @@ class StudyActivityStoreTest {
         val store = StudyStore(context)
         store.onboardingDone = true
         store.introduce(store.words.first())
-        store.beginExtraStudy(false, true); store.nextQuestion(); store.recordAnswer(true)
+        store.writing = true; store.nextQuestion(); store.recordAnswer(true)
         store.leaveSession(); store.route = "stats"; store.save()
         fun descendants(view: android.view.View): List<android.view.View> = listOf(view) +
             if (view is android.view.ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
@@ -123,7 +123,7 @@ class StudyActivityStoreTest {
         val store = StudyStore(context)
         store.onboardingDone = true
         store.introduce(store.words.first())
-        store.beginExtraStudy(false, true); store.nextQuestion(); store.recordAnswer(true)
+        store.writing = true; store.nextQuestion(); store.recordAnswer(true)
         store.leaveSession(); store.route = "stats"; store.save()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             androidx.test.espresso.Espresso.onView(org.hamcrest.Matchers.allOf(androidx.test.espresso.matcher.ViewMatchers.withText("好好学习，天天向上"), androidx.test.espresso.matcher.ViewMatchers.isDisplayed()))

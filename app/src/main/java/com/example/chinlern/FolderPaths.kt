@@ -6,8 +6,20 @@ object FolderPaths {
     fun title(path: String) = path.substringAfterLast('/')
     fun contains(folder: String, path: String) = path == folder || (folder.isNotEmpty() && path.startsWith("$folder/"))
     fun ancestors(path: String): List<String> = path.indices.filter { path[it] == '/' }.map { path.substring(0, it) }
-    fun all(paths: List<String>): List<String> = PackOrder.sort(paths.filter { it.isNotEmpty() }
-        .flatMap { ancestors(it) + it }.distinct().map { it to it }).map { it.first }
+    fun all(paths: List<String>): List<String> {
+        val children = paths.flatMap { ancestors(it) + it }.filter { it.isNotEmpty() }
+            .distinct().groupBy(::parent)
+        return buildList {
+            fun appendChildren(parent: String) {
+                val siblings = children[parent] ?: return
+                for ((path, _) in PackOrder.sort(siblings.map { it to title(it) })) {
+                    add(path)
+                    appendChildren(path)
+                }
+            }
+            appendChildren("")
+        }
+    }
     fun depth(path: String) = if (path.isEmpty()) 0 else path.count { it == '/' }
     fun validate(path: String) {
         require(path.isEmpty() || (path.split('/').size <= 8 && path.split('/').all { it.isNotBlank() && it == it.trim() && it.length <= 80 })) {

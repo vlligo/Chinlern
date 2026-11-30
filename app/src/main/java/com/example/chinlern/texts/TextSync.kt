@@ -188,6 +188,7 @@ internal object TextSync {
             val text = plain.getString("text")
             require(title.length in 1..120 && text.isNotBlank() && text.length <= 20_000 &&
                 plain.optString("source").length <= 1_000 && plain.optString("translation").length <= 20_000)
+            TextLibrary.validateSentenceTranslations(text, TextLibrary.decodeSentenceTranslations(plain))
             val boundaries by lazy { BreakIterator.getCharacterInstance().apply { setText(text) } }
             plain.optJSONArray("wordNotes")?.let { spans ->
                 val values = plain.getJSONArray("wordNoteValues")

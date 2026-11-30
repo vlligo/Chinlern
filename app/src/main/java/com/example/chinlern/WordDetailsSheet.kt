@@ -2,6 +2,7 @@ package com.example.chinlern
 
 import android.content.Context
 import android.view.Gravity
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.widget.NestedScrollView
@@ -61,8 +62,9 @@ object WordDetailsSheet {
             body.addView(com.example.chinlern.DetailUi.button(context, title, action))
         }
         val pronounce = DetailUi.icon(context, R.drawable.ic_speaker, "Слушать") { play(word) }
-        body.addView(WordCardUi.titleRow(textView(word.writtenForms.joinToString(" / "), 28f), pronounce))
-        text(word.pinyin.ifBlank { word.numbered })
+        val header = textView(word.hanzi, 28f)
+        text(word.writtenForms.drop(1).joinToString(" / "), 24f)
+        body.addView(WordCardUi.titleRow(textView(word.pinyin.ifBlank { word.numbered }, 18f), pronounce, Gravity.CENTER_VERTICAL))
         text(word.meanings.joinToString("; "))
         text(word.hint)
         text(if (packs.isEmpty()) "Личная карточка" else "Наборы: ${packs.joinToString(", ")}", 14f)
@@ -74,24 +76,21 @@ object WordDetailsSheet {
             text(word.exampleTranslation)
             action("Найти слово из примера") { lookup(word.example) }
         }
-        return present(context, body)
+        return present(context, header, body)
     }
 
-    internal fun present(context: Context, body: LinearLayout): BottomSheetDialog {
+    internal fun present(context: Context, title: View, body: LinearLayout): BottomSheetDialog {
         val sheet = BottomSheetDialog(context)
-        val scroller = NestedScrollView(context).apply {
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(body)
-                addView(DetailUi.icon(context, R.drawable.ic_close, "Закрыть", action = sheet::dismiss),
-                    LinearLayout.LayoutParams(context.dp(48), context.dp(48)).apply {
-                        gravity = Gravity.END
-                        marginEnd = context.dp(20)
-                        bottomMargin = context.dp(20)
-                    })
-            })
+        val close = DetailUi.icon(context, R.drawable.ic_close, "Закрыть", action = sheet::dismiss)
+        val toolbar = WordCardUi.titleRow(title, close).apply {
+            setPadding(context.dp(20), context.dp(8), context.dp(12), 0)
         }
-        sheet.setContentView(scroller)
+        val page = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(toolbar, -1, -2)
+            addView(NestedScrollView(context).apply { addView(body) }.withDragScrollbar(), -1, -2)
+        }
+        sheet.setContentView(page)
         sheet.behavior.maxHeight = context.resources.displayMetrics.heightPixels * 4 / 5
         sheet.show()
         sheet.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED

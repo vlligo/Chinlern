@@ -8,6 +8,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.*
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -95,9 +96,13 @@ class ReachableListeningTest {
             }
             onView(withText("水")).perform(click())
             onView(withText("Дальше")).check(matches(isCompletelyDisplayed()))
-            onView(withContentDescription("Ещё")).perform(click())
-            onView(withText("Порядок черт")).check(matches(isDisplayed()))
-            onView(withContentDescription("Закрыть меню")).perform(scrollTo(), click())
+            onView(withContentDescription("Ещё")).check(doesNotExist())
+            onView(withContentDescription("Произношение")).check(matches(isCompletelyDisplayed()))
+            onView(withText("Порядок черт")).perform(scrollTo()).check(matches(isCompletelyDisplayed()))
+            onView(withText("Нет звука? Голос устройства")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("Подробнее")).perform(scrollTo(), click())
+            onView(withText("Открыть внешний словарь")).check(matches(isDisplayed()))
+            onView(withContentDescription("Закрыть")).perform(click())
         }
     }
 

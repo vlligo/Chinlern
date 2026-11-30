@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.doOnPreDraw
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.bottomnavigation.BottomNavigationView
@@ -119,6 +120,65 @@ class SectionSwipeTest {
                 awaitSettled(scenario)
             }
             scenario.onActivity { assertEquals(before, data(it).syncSnapshot()) }
+        }
+    }
+
+    @Test fun tabNavigationPersistsAfterInteractionSettles() {
+        val prefs = com.example.chinlern.data.ProfileStorage.open(instrumentation.targetContext, "chinlearn_v1")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity {
+                val page = host(it)
+                page.setCurrentItem(1, false)
+                page.setCurrentItem(2, false)
+                assertRoute(it, "stats")
+                assertEquals("learn", prefs.getString("route", null))
+            }
+            val saved = CountDownLatch(1)
+            val deadline = SystemClock.uptimeMillis() + 3_000
+            scenario.onActivity {
+                val page = host(it)
+                fun checkPersistedRoute() {
+                    if (prefs.getString("route", null) == "stats") saved.countDown()
+                    else if (SystemClock.uptimeMillis() < deadline) page.postDelayed({ checkPersistedRoute() }, 30)
+                }
+                checkPersistedRoute()
+            }
+            assertTrue("The latest tab must be saved once navigation settles", saved.await(4, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun hiddenSectionsStayUnbuiltWhileTheUserIsScrolling() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val checked = CountDownLatch(1)
+            var scrollY = 0
+            var prepared = 0
+            scenario.onActivity { activity ->
+                MainActivity::class.java.getDeclaredMethod("render").apply { isAccessible = true }.invoke(activity)
+                val page = host(activity)
+                val scroll = views(activePage(activity)).filterIsInstance<ScrollView>().single()
+                page.doOnPreDraw {
+                    val started = SystemClock.uptimeMillis()
+                    fun send(action: Int, y: Float) {
+                        val event = MotionEvent.obtain(started, SystemClock.uptimeMillis(), action, page.width / 2f, y, 0)
+                        page.dispatchTouchEvent(event)
+                        event.recycle()
+                    }
+                    send(MotionEvent.ACTION_DOWN, page.height * 0.75f)
+                    send(MotionEvent.ACTION_MOVE, page.height * 0.45f)
+                    send(MotionEvent.ACTION_MOVE, page.height * 0.3f)
+                    page.postDelayed({
+                        scrollY = scroll.scrollY
+                        prepared = (0 until page.childCount).map { page.getChildAt(it) }.count { child ->
+                            views(child).filterIsInstance<TextView>().any { it.text.isNotBlank() }
+                        }
+                        send(MotionEvent.ACTION_CANCEL, page.height * 0.3f)
+                        checked.countDown()
+                    }, 550)
+                }
+            }
+            assertTrue("The scroll gesture must reach the idle warm-up period", checked.await(5, TimeUnit.SECONDS))
+            assertTrue("The active screen must scroll", scrollY > 0)
+            assertEquals("Only the active section should be built during the gesture", 1, prepared)
         }
     }
 

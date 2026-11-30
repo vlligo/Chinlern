@@ -5,6 +5,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PackOrganizationTest {
+    @Test fun editingAnotherPackKeepsTheActivePackAndPracticeSelection() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val profile = "pack-edit-test-${System.nanoTime()}"
+        val store = StudyStore(context, profile)
+        val first = store.activePackId
+        store.importPack("Second", listOf(store.words.first()))
+        val second = store.activePackId
+        store.importPack("Third", listOf(store.words.first()))
+        val third = store.activePackId
+        store.choosePracticePacks(setOf(first, second))
+        store.route = "words"
+
+        store.renamePack("Renamed", first)
+        assertEquals(third, store.activePackId)
+        assertEquals(setOf(first, second), store.practicePackIds)
+        store.deletePack(third)
+        val reloaded = StudyStore(context, profile)
+        assertEquals(setOf(first, second), reloaded.practicePackIds)
+        assertEquals("words", reloaded.route)
+        assertEquals("Renamed", reloaded.packNames.first { it.first == first }.second)
+    }
+
     @Test fun bulkMoveValidatesAllIdsBeforeChangingAnyPack() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val store = StudyStore(context, "bulk-move-test-${System.nanoTime()}")

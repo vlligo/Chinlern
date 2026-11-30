@@ -5,6 +5,7 @@ import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.action.ViewActions.*
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.RootMatchers.withDecorView
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.platform.app.InstrumentationRegistry
@@ -27,32 +28,7 @@ class ReaderUiTest {
             onView(withText("Сохранить")).perform(click())
             onView(withText("水")).check(matches(isDisplayed()))
             onView(withText("水")).perform(tapCharacter(0, long = true))
-            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-            automation.serviceInfo = automation.serviceInfo.apply {
-                flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            }
-            fun findAction(node: android.view.accessibility.AccessibilityNodeInfo?, label: String): android.view.accessibility.AccessibilityNodeInfo? {
-                if (node == null) return null
-                if (node.text?.toString() == label || node.contentDescription?.toString() == label) return node
-                for (index in 0 until node.childCount) findAction(node.getChild(index), label)?.let { return it }
-                return null
-            }
-            fun clickFloatingAction(label: String): Boolean {
-                repeat(20) {
-                    val node = automation.windows.firstNotNullOfOrNull { findAction(it.root, label) }
-                        ?: findAction(automation.rootInActiveWindow, label)
-                    if (node != null) return node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-                    android.os.SystemClock.sleep(100)
-                }
-                return false
-            }
-            fun activateFloatingAction(label: String) {
-                if (!clickFloatingAction(label)) {
-                    assertTrue("Selection toolbar overflow is available", clickFloatingAction("More options"))
-                    assertTrue("Selection action is available for $label", clickFloatingAction(label))
-                }
-            }
-            activateFloatingAction("Найти слово")
+            onView(withText("Подробнее")).inRoot(isPlatformPopup()).perform(click())
             waitForText("Мои слова")
             waitForSearchText("Сохранить контекст").perform(scrollToLibraryControl(), click())
             pressBack()
@@ -62,13 +38,71 @@ class ReaderUiTest {
             onView(withText("水 — 水")).check(matches(isDisplayed()))
             pressBack()
             onView(withText("水")).perform(tapCharacter(0, long = true))
-            activateFloatingAction("Учить фрагмент")
+            onView(withText("Выделить")).inRoot(isPlatformPopup()).perform(click())
+            onView(withText("Учить фрагмент")).perform(click())
             waitForText("Скрыть текст")
             pressBack()
         }
         val restored = StudyStore(context)
         assertEquals("水", restored.textLibrary.documents().single().text)
         assertEquals("水", restored.textRecall.queue().due.single().quote)
+        assertEquals(before, restored.syncSnapshot())
+    }
+
+    @Test fun importsModelResponseAndSeparatesSentenceTapsFromWordActions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ProfileStorage.open(context, "chinlearn_v1").edit().clear().commit()
+        val store = StudyStore(context)
+        store.route = "words"
+        store.save()
+        val before = store.syncSnapshot()
+        val original = "你好！\n水。"
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+            onView(withText("Мои тексты")).perform(scrollToLibraryControl(), click())
+            onView(withText("Импорт текста с переводом")).perform(click())
+            onView(withText("Правила для модели")).perform(click())
+            onView(withText("Скопировать правила")).perform(click())
+            activity.onActivity {
+                assertEquals(com.example.chinlern.texts.TextImport.prompt,
+                    clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Fixture", """
+                    {"title":"Bilingual fixture","text":"你好！\n水。","sentences":[
+                        {"text":"你好！","translation":"Привет!"},
+                        {"text":"水。","translation":"Вода."}
+                    ]}
+                """.trimIndent()))
+            }
+            onView(withText("Вставить ответ модели")).perform(click())
+            onView(withText("Вставить из буфера")).perform(click())
+            onView(withText("Проверить")).perform(click())
+            onView(withText("Проверьте текст")).check(matches(isDisplayed()))
+            assertTrue(StudyStore(context).textLibrary.documents().isEmpty())
+            onView(withText("Сохранить")).perform(click())
+
+            onView(withText(original)).perform(tapCharacter(0))
+            onView(withText("Привет!")).check(matches(isDisplayed()))
+            onView(withText(original)).perform(tapCharacter(4))
+            onView(withText("Вода.")).check(matches(isDisplayed()))
+            onView(withText(original)).perform(tapCharacter(4, long = true))
+            onView(withText("Копировать")).inRoot(isPlatformPopup()).perform(click())
+            activity.onActivity { assertEquals("水", clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
+
+            onView(withText(original)).perform(tapCharacter(4, long = true))
+            onView(withText("Выделить")).inRoot(isPlatformPopup()).perform(click())
+            onView(withContentDescription("Конец вправо")).perform(click())
+            onView(withText("Копировать")).perform(click())
+            activity.onActivity { assertEquals("水。", clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
+
+            onView(withText(original)).perform(tapCharacter(4, long = true))
+            onView(withText("Подробнее")).inRoot(isPlatformPopup()).perform(click())
+            waitForText("Мои слова")
+            pressBack()
+            onView(withContentDescription("Скрыть перевод")).perform(click())
+            onView(withText("Вода.")).check(matches(withEffectiveVisibility(Visibility.GONE)))
+        }
+        val restored = StudyStore(context)
+        assertEquals(original, restored.textLibrary.documents().single().text)
         assertEquals(before, restored.syncSnapshot())
     }
 
@@ -99,7 +133,7 @@ class ReaderUiTest {
             waitForSearch(onView(withText("túshūguǎn")).inRoot(lookupSheet))
                 .perform(scrollToLibraryControl()).check(matches(isDisplayed()))
             onView(withText("Изменить границы")).inRoot(lookupSheet).perform(scrollToLibraryControl(), click())
-            onView(withText("Конец вправо")).perform(click())
+            onView(withContentDescription("Конец вправо")).perform(click())
             onView(withText("Найти слово")).perform(click())
             waitForText("图书馆。")
             waitForText("Совпадений нет.")

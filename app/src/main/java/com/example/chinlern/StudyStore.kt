@@ -23,16 +23,21 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         if (TextSync.isDataKey(key)) onSyncDataChanged?.invoke()
     }
     private var lastSyncSnapshot = ""
+    private val savedPackJson = mutableMapOf<String, String>()
     private var encodedVocabulary: Pair<List<Word>, String>? = null
     private var indexedVocabulary: Map<String, String>? = null
-    private var wordIndex = emptyMap<SharedWords.Identity, List<MixedStudy.Origin>>()
+    private var progressIdentities = emptyMap<SharedWords.Identity, SharedWords.Identity>()
+    private var cardsByProgressIdentity = emptyMap<SharedWords.Identity, List<SharedWords.Identity>>()
+    private var cardIndex = emptyMap<SharedWords.Identity, List<MixedStudy.Origin>>()
+    private var progressGroups = emptyMap<SharedWords.Identity, List<MixedStudy.Origin>>()
     private val introductionKeys = mutableMapOf<SharedWords.Identity, String>()
     private val sharedOverrides = mutableMapOf<SharedWords.Identity, MutableMap<Skill, Progress?>>()
     // Saved skill JSON objects are replaced, never edited in place. Weak keys release
     // superseded snapshots; copies keep mutable learning state out of this read cache.
-    private val decodedProgress = java.util.WeakHashMap<JSONObject, Progress>()
+    private data class CachedProgress(val state: Progress, val encodedHere: Boolean = false)
+    private val decodedProgress = java.util.WeakHashMap<JSONObject, CachedProgress>()
     private fun readProgress(json: JSONObject): Progress =
-        decodedProgress.getOrPut(json) { ProgressCodec.read(json) }.copy()
+        decodedProgress.getOrPut(json) { CachedProgress(ProgressCodec.read(json)) }.state.copy()
 
     private fun wordGroups(): Map<SharedWords.Identity, List<MixedStudy.Origin>> {
         val vocabulary = packs.keys().asSequence().associateWith { id ->
@@ -40,34 +45,50 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         }
         if (vocabulary != indexedVocabulary) {
             decodedVocabulary.keys.retainAll(vocabulary.values.toSet())
-            wordIndex = vocabulary.flatMap { (id, text) ->
+            cardIndex = vocabulary.flatMap { (id, text) ->
                 val cards = if (id == activePackId) words else decodedWords(text)
                 cards.map { SharedWords.identity(it) to MixedStudy.Origin(id, it.id) }
             }.groupBy({ it.first }, { it.second })
+            progressIdentities = SharedWords.progressIdentities(cardIndex.keys)
+            cardsByProgressIdentity = cardIndex.keys.groupBy(progressIdentities::getValue)
+            progressGroups = cardsByProgressIdentity
+                .mapValues { (_, identities) -> identities.flatMap(cardIndex::getValue) }
             indexedVocabulary = vocabulary
-            introductionKeys.keys.retainAll(wordIndex.keys)
+            introductionKeys.keys.retainAll(cardIndex.keys)
         }
-        return wordIndex
+        return progressGroups
     }
 
-    private fun wordAt(origin: MixedStudy.Origin): Word =
-        (if (origin.packId == activePackId) words else decodedWords(packs.getJSONObject(origin.packId).getString("words")))
-            .first { it.id == origin.wordId }
+    internal fun progressIdentity(word: Word): SharedWords.Identity = progressIdentity(SharedWords.identity(word))
 
-    fun sharedPackNames(): Map<SharedWords.Identity, List<String>> = wordGroups().filterValues { it.size > 1 }
-        .mapValues { (_, members) -> members.map { it.packId }.distinct().map { id ->
-            packLabel(id, packs.getJSONObject(id).getString("name"))
-        } }
+    private fun progressIdentity(identity: SharedWords.Identity): SharedWords.Identity {
+        wordGroups()
+        return progressIdentities[identity] ?: identity
+    }
+
+    private fun progressMembers(word: Word) = wordGroups()[progressIdentity(word)].orEmpty()
+
+    private fun wordAt(origin: MixedStudy.Origin): Word? =
+        (if (origin.packId == activePackId) words else packs.optJSONObject(origin.packId)?.let { decodedWords(it.getString("words")) })
+            ?.firstOrNull { it.id == origin.wordId }
+
+    fun sharedPackNames(): Map<SharedWords.Identity, List<String>> {
+        val names = wordGroups().filterValues { it.size > 1 }.mapValues { (_, members) ->
+            members.map { it.packId }.distinct().map { id -> packLabel(id, packs.getJSONObject(id).getString("name")) }
+        }
+        return progressIdentities.mapNotNull { (identity, group) -> names[group]?.let { identity to it } }.toMap()
+    }
 
     private fun stepFor(packId: String): Int = mixed?.let { session ->
         session.sources.firstOrNull { it.id == packId }?.let { it.step + session.engine.step }
     } ?: if (packId == activePackId) engine.step else packs.getJSONObject(packId).optInt("step")
 
     /** Read live shared results without writing preferences (also used by the overview). */
-    private fun sharedProgress(): Map<MixedStudy.Origin, Map<Skill, Progress?>> {
+    private fun sharedProgress(useLiveProgress: Boolean = true): Map<MixedStudy.Origin, Map<Skill, Progress?>> {
         val groups = wordGroups().filterValues { it.size > 1 }
         if (groups.isEmpty()) return emptyMap()
-        val live = mixed?.let { session -> session.sources.associate { it.id to session.progressFor(it) } }.orEmpty()
+        val live = mixed?.takeIf { useLiveProgress }
+            ?.let { session -> session.sources.associate { it.id to session.progressFor(it) } }.orEmpty()
         return buildMap {
             groups.forEach { (identity, members) ->
                 val combined = Skill.entries.associateWith { skill ->
@@ -86,31 +107,36 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         }
     }
 
-    private fun reconcileSharedProgress() {
-        val shared = sharedProgress()
+    private fun reconcileSharedProgress(useLiveProgress: Boolean = true): Boolean {
+        val shared = sharedProgress(useLiveProgress)
+        var changed = false
         shared.forEach { (origin, states) -> states.forEach { (skill, relative) ->
             val key = Task(origin.wordId, skill).key
             val target = if (origin.packId == activePackId) null else packs.getJSONObject(origin.packId).getJSONObject("progress")
             val previous = if (target == null) engine.progress[key] else target.optJSONObject(key)?.let(::readProgress)
             if (previous?.copy(nextAt = (previous.nextAt - stepFor(origin.packId)).coerceAtLeast(0)) != relative) {
+                changed = true
                 val updated = relative?.copy(nextAt = stepFor(origin.packId) + relative.nextAt)
                 if (target == null) {
                     if (updated == null) engine.progress.remove(key) else engine.progress[key] = updated
                 } else if (updated == null) target.remove(key) else target.put(key, writeProgress(updated))
+                savedPackJson.remove(origin.packId)
             }
         } }
-        mixed?.let { session -> session.origins.forEach { (id, origin) ->
-            shared[origin]?.forEach { (skill, relative) ->
+        mixed?.let { session -> shared.forEach { (origin, states) ->
+            val id = session.wordId(origin) ?: return@forEach
+            states.forEach { (skill, relative) ->
                 val key = Task(id, skill).key
                 if (relative == null) session.engine.progress.remove(key)
                 else session.engine.progress[key] = relative.copy(nextAt = session.engine.step + relative.nextAt)
             }
         } }
         sharedOverrides.clear()
+        return changed
     }
 
     private fun shareResult(word: Word, skill: Skill, progress: Progress?, step: Int) {
-        sharedOverrides.getOrPut(SharedWords.identity(word)) { mutableMapOf() }[skill] =
+        sharedOverrides.getOrPut(progressIdentity(word)) { mutableMapOf() }[skill] =
             progress?.takeIf { it.copy(nextAt = 0) != Progress() }?.copy(nextAt = (progress.nextAt - step).coerceAtLeast(0))
     }
 
@@ -207,6 +233,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         save()
     }
     fun setPackHidden(id: String, hidden: Boolean) {
+        require(packs.has(id)) { "Набор не найден." }
         require(!hidden || isPackHidden(id) || visiblePackNames.size > 1) { "Оставьте хотя бы один видимый набор." }
         save()
         packs.getJSONObject(id).put("hidden", hidden)
@@ -217,7 +244,11 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     }
     private fun normalizePracticePacks() {
         // Concurrent hides on different devices can otherwise hide the entire library.
-        if (visiblePackNames.isEmpty()) packs.getJSONObject(packNames.first().first).put("hidden", false)
+        if (visiblePackNames.isEmpty()) {
+            val id = packNames.first().first
+            packs.getJSONObject(id).put("hidden", false)
+            savedPackJson.remove(id)
+        }
         val previous = practicePackIds.toSet()
         practicePackIds.retainAll(visiblePackNames.map { it.first }.toSet())
         if (practicePackIds.isEmpty()) practicePackIds.add(visiblePackNames.first().first)
@@ -232,7 +263,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     val studyWords: List<Word> get() {
         mixedStudy()?.let { return it.words }
         if (selectedReview) return selectedStudyWords
-        val focus = if (shortSession) session.optJSONArray("tasks")?.strings()?.mapNotNull { parseTask(it)?.wordId }?.toSet() else null
+        val focus = if (shortSession && !extraStudy) session.optJSONArray("tasks")?.strings()?.mapNotNull { parseTask(it)?.wordId }?.toSet() else null
         return words.filter { if (focus == null) it.id in selected else it.id in focus }
     }
     val practiceLabel: String get() = packNames.filter { it.first in practicePackIds }.joinToString(", ") { it.second }
@@ -274,6 +305,8 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     val shortSession get() = session.optBoolean("active")
     // Older extra-learning sessions stored "balanced"; resume them with normal scheduling too.
     val sessionUsesSchedule get() = session.optBoolean("scheduled", session.optBoolean("balanced"))
+    private val extraStudy get() = shortSession && !packReview && session.has("tasks") &&
+        (session.optBoolean("extraStudy") || sessionUsesSchedule)
     val sessionCount get() = session.optInt("count")
     val sessionCorrect get() = session.optInt("correct")
     val sessionFinished get() = shortSession && (session.optBoolean("finished") ||
@@ -296,7 +329,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         clearQuestion()
         studyEngine.previous = null
         // A fresh session must never reset memory strength, learning steps or real due times.
-        if (restartShort) beginSession(timed, focus, scheduled, packReview, hardReviewPackIds, selectedReview)
+        if (restartShort) beginSession(timed, focus, scheduled, packReview, hardReviewPackIds, selectedReview, extraStudy)
         else { save(); session = JSONObject(); mixed = null; practiceDay = today(); touchPractice(); save() }
         return true
     }
@@ -305,27 +338,32 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         if (practiceDay.isEmpty()) practiceDay = today()
     }
     private fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(clock()))
-    private fun introductionKey(word: Word): String {
+    private fun introductionKey(identity: SharedWords.Identity): String {
         // Identity is stable across packs, imports and changes to notes/examples.
-        val identity = SharedWords.identity(word)
         return introductionKeys.getOrPut(identity) {
             "word:" + JSONObject().put("forms", JSONArray(identity.forms)).put("pinyin", identity.pronunciation)
                 .put("meanings", JSONArray(identity.meanings)).toString()
         }
     }
-    fun needsPreview(word: Word, source: LearningEngine = studyEngine) = !introductions.has(introductionKey(word)) &&
+    private fun hasIntroduction(word: Word): Boolean {
+        val identity = SharedWords.identity(word)
+        val group = progressIdentity(identity)
+        return introductions.has(introductionKey(identity)) ||
+            cardsByProgressIdentity[group].orEmpty().any { introductions.has(introductionKey(it)) }
+    }
+
+    fun needsPreview(word: Word, source: LearningEngine = studyEngine) = !hasIntroduction(word) &&
         Skill.entries.none { source.progress[Task(word.id, it).key]?.let { p -> p.attempts > 0 || p.mastered } == true }
     fun introduce(word: Word) {
         touchPractice()
-        introductions.put(introductionKey(word), today())
+        introductions.put(introductionKey(SharedWords.identity(word)), today())
         savePractice(introductionsChanged = true)
     }
-    data class ExtraStudyOptions(val fresh: List<Task>, val familiar: List<Task>)
+    data class ExtraStudyOptions(val fresh: List<Task>, val familiar: List<Task>, val hasDue: Boolean)
     fun extraStudyOptions(writing: Boolean = this.writing): ExtraStudyOptions {
         val selection = selectedStudyWords
         val source = selectionEngine
-        val available = ListeningAvailability.filter(
-            source.tasks(selection, writing, audioEnabled), selection, audioProvider)
+        val available = availableTasks(selection, source, writing)
         val freshIds = selection.asSequence().filter { needsPreview(it, source) }.map { it.id }.toSet()
         val batch = freshIds.take(5).toSet()
         val fresh = mutableListOf<Task>()
@@ -334,16 +372,18 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             if (task.wordId in batch) fresh.add(task)
             else if (task.wordId !in freshIds) familiar.add(task)
         }
-        return ExtraStudyOptions(fresh, familiar)
+        return ExtraStudyOptions(fresh, familiar, source.hasDue(familiar, clock()))
     }
     fun extraStudyTasks(newWords: Boolean, writing: Boolean = this.writing): List<Task> =
         extraStudyOptions(writing).let { if (newWords) it.fresh else it.familiar }
 
     fun beginExtraStudy(newWords: Boolean, writing: Boolean = this.writing): Boolean {
-        val focus = extraStudyTasks(newWords, writing)
+        val options = extraStudyOptions(writing)
+        if (!newWords && options.hasDue) return false
+        val focus = if (newWords) options.fresh else options.familiar
         if (focus.isEmpty()) return false
         this.writing = writing
-        beginSession(focus = focus, scheduled = newWords)
+        beginSession(focus = focus, scheduled = newWords, extraStudy = true)
         return true
     }
     private fun eligibleWords(words: List<Word>): List<Word> {
@@ -360,7 +400,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         }
     }
     fun beginSession(minutes: Boolean = false, focus: List<Task>? = null, scheduled: Boolean = false, packReview: Boolean = false,
-        reviewPacks: Set<String>? = null, selectedReview: Boolean = false
+        reviewPacks: Set<String>? = null, selectedReview: Boolean = false, extraStudy: Boolean = false
     ) {
         if (packReview || this.packReview) { save(); mixed = null }
         practiceDay = today()
@@ -376,6 +416,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             .put("packReview", packReview).put("count", 0).put("correct", 0).put("scheduled", scheduled)
         reviewPacks?.let { session.put("reviewPacks", JSONArray(it.sorted())) }
         if (selectedReview) session.put("selectedReview", true)
+        if (extraStudy) session.put("extraStudy", true)
         focus?.let { session.put("tasks", JSONArray(it.map { task -> task.key })) }
         save()
     }
@@ -393,13 +434,15 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         selected.retainAll(words.map { it.id }.toSet())
         practicePackIds.retainAll(packNames.map { it.first }.toSet())
         if (practicePackIds.isEmpty()) practicePackIds.add(activePackId)
+        val newSharing = !prefs.getBoolean("equivalentGlossProgress", false)
+        val oldPacks = if (newSharing) prefs.getString("packs", null) else null
+        var reconciled = false
         try {
             val saved = JSONObject(prefs.getString("progress", "{}")!!)
             saved.keys().forEach { key -> engine.progress[key] = readProgress(saved.getJSONObject(key)) }
             engine.step = prefs.getInt("step", 0)
             engine.previous = parseTask(prefs.getString("previous", null))
-            reconcileSharedProgress()
-            current = parseTask(prefs.getString("current", null))?.takeIf { t -> studyWords.any { it.id == t.wordId } }
+            val savedQuestion = parseTask(prefs.getString("current", null))
             feedback = when (prefs.getInt("feedback", -1)) { 1 -> true; 0 -> false; else -> null }
             revealed = prefs.getBoolean("revealed", false)
             draft = prefs.getString("draft", "")!!
@@ -409,11 +452,20 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             strokes = prefs.getString("strokes", "")!!
             answerIgnored = prefs.getBoolean("answerIgnored", false)
             answerUndo = prefs.getString("answerUndo", null)?.let { JSONObject(it) }
+            if (newSharing && savedQuestion != null && feedback != null) answerUndo?.let { undo ->
+                parseTask(undo.optString("key"))?.let { task ->
+                    val origin = MixedStudy.Origin(undo.optString("pack"), task.wordId)
+                    wordAt(origin)?.let { captureSharedUndo(undo, task.skill, progressMembers(it)) }
+                }
+            }
+            reconciled = reconcileSharedProgress()
+            current = savedQuestion?.takeIf { t -> studyWords.any { it.id == t.wordId } }
             if (current == null || feedback == null) { answerUndo = null; answerIgnored = false }
         } catch (_: Exception) { current = null; feedback = null; draft = "" }
         if (prefs.getInt("sharedWordsVersion", 0) < 1) {
             // Old mixed IDs may point at removed duplicate entries. Preserve results, restart prompts.
-            val hasDuplicates = wordGroups().values.any { it.size > 1 }
+            wordGroups()
+            val hasDuplicates = cardIndex.values.any { it.size > 1 }
             if (hasDuplicates) {
                 prefs.edit().putString("beforeSharedWords", prefs.getString("packs", "{}")).apply()
                 session = JSONObject(); mixed = null; mixedPrevious = null; clearQuestion()
@@ -422,12 +474,17 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             prefs.edit().putInt("sharedWordsVersion", 1).putString("introductions", introductions.toString()).apply()
             if (hasDuplicates) save()
         }
+        if (newSharing && oldPacks != null && reconciled) {
+            save(prefs.edit().putBoolean("equivalentGlossProgress", true)
+                .putString("beforeEquivalentGlossProgress", oldPacks))
+        }
         refreshPractice()
     }
 
     private fun migrateIntroductions() {
-        wordGroups().forEach { (_, members) ->
-            val key = introductionKey(wordAt(members.first()))
+        wordGroups()
+        cardIndex.forEach { (identity, members) ->
+            val key = introductionKey(identity)
             val dates = members.mapNotNull { origin -> introductions.optString("${origin.packId}/${origin.wordId}").takeIf { it.isNotEmpty() } }
             (dates + listOfNotNull(introductions.optString(key).takeIf { it.isNotEmpty() })).minOrNull()?.let { introductions.put(key, it) }
             members.forEach { introductions.remove("${it.packId}/${it.wordId}") }
@@ -501,9 +558,9 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             if (source.id == activePackId) {
                 engine.progress.clear(); engine.progress.putAll(progress); engine.step = step
             } else if (packs.has(source.id)) {
-                val json = JSONObject()
-                progress.filterValues { it != Progress() }.forEach { (key, value) -> json.put(key, writeProgress(value)) }
-                packs.getJSONObject(source.id).put("progress", json).put("step", step)
+                val pack = packs.getJSONObject(source.id)
+                pack.put("progress", encodeProgress(progress, pack.optJSONObject("progress"))).put("step", step)
+                savedPackJson.remove(source.id)
             }
         } }
     }
@@ -605,8 +662,9 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
 
     fun invalidatePractice() { session = JSONObject(); flushMixed(); mixed = null; mixedPrevious = null; clearQuestion() }
     fun addStudySynonym(word: Word, meaning: String) {
-        // An accepted answer belongs to the shared word; keep each occurrence's examples and notes.
-        val members = wordGroups().getValue(SharedWords.identity(word))
+        // Add the answer to cards with the same answer set.
+        wordGroups()
+        val members = cardIndex.getValue(SharedWords.identity(word))
         val oldSession = mixed
         flushMixed()
         members.groupBy { it.packId }.forEach { (id, occurrences) ->
@@ -618,16 +676,8 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         }
         // A newly accepted meaning can make a previously separate card identical, too.
         current?.let { task -> answerUndo?.let { undo ->
-            val entries = undo.optJSONArray("shared") ?: JSONArray().put(JSONObject()
-                .put("pack", undo.getString("pack")).put("key", undo.getString("key"))
-                .put("progress", undo.opt("progress")))
-            val captured = (0 until entries.length()).map { entries.getJSONObject(it).let { it.getString("pack") to it.getString("key") } }.toSet()
-            wordGroups()[SharedWords.identity(word.copy(meanings = (word.meanings + meaning).distinct()))].orEmpty().forEach { origin ->
-                val key = Task(origin.wordId, task.skill).key
-                if (origin.packId to key !in captured) entries.put(JSONObject().put("pack", origin.packId).put("key", key)
-                    .put("progress", progressAt(origin, task.skill)?.let(::writeProgress) ?: JSONObject.NULL))
-            }
-            undo.put("shared", entries)
+            val updated = word.copy(meanings = (word.meanings + meaning).distinct())
+            captureSharedUndo(undo, task.skill, progressMembers(updated))
         } }
         mixed = null
         reconcileSharedProgress()
@@ -668,11 +718,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             .put("steps", steps).put("previous", studyEngine.previous?.key ?: JSONObject.NULL)
             .put("activePrevious", engine.previous?.key ?: JSONObject.NULL)
         val word = studyWords.first { it.id == task.wordId }
-        val members = wordGroups()[SharedWords.identity(word)].orEmpty()
-        if (members.size > 1) answerUndo!!.put("shared", JSONArray(members.map { member ->
-            JSONObject().put("pack", member.packId).put("key", Task(member.wordId, task.skill).key)
-                .put("progress", progressAt(member, task.skill)?.takeIf { it != Progress() }?.let(::writeProgress) ?: JSONObject.NULL)
-        }))
+        captureSharedUndo(answerUndo!!, task.skill, progressMembers(word))
         beforeAnswer = studyEngine.state(task).copy()
         studyEngine.answer(task, correct, now = clock(), retention = desiredRetention)
         if (!correct && task.skill in characterSkills && draft in choices) {
@@ -688,7 +734,21 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
                 JSONArray((this.session.optJSONArray("reviewed")?.strings().orEmpty() + task.key).distinct()))
         }
         feedback = correct; answerIgnored = false
-        save()
+        save(prefs.edit(), scoringAnswer = true)
+    }
+
+    private fun captureSharedUndo(undo: JSONObject, skill: Skill, members: List<MixedStudy.Origin>) {
+        if (members.size < 2) return
+        val entries = undo.optJSONArray("shared") ?: JSONArray()
+        val captured = (0 until entries.length()).map { index ->
+            entries.getJSONObject(index).let { it.getString("pack") to it.getString("key") }
+        }.toSet() + (undo.getString("pack") to undo.getString("key"))
+        members.forEach { origin ->
+            val key = Task(origin.wordId, skill).key
+            if (origin.packId to key !in captured) entries.put(JSONObject().put("pack", origin.packId).put("key", key)
+                .put("progress", progressAt(origin, skill)?.takeIf { it != Progress() }?.let(::writeProgress) ?: JSONObject.NULL))
+        }
+        undo.put("shared", entries)
     }
 
     fun ignoreAnswer(): Boolean {
@@ -732,15 +792,26 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         return true
     }
 
-    fun tasks(): List<Task> {
+    private fun availableTasks(words: List<Word>, source: LearningEngine, writing: Boolean) =
+        ListeningAvailability.filter(source.tasks(words, writing, audioEnabled), words, audioProvider)
+
+    fun tasks(): List<Task> = tasks(session.optJSONArray("tasks")?.strings()?.toSet())
+
+    private fun tasks(focus: Set<String>?): List<Task> {
         // Generate against the whole selection first to retain ambiguity exclusions.
         val words = studyWords
+        val source = studyEngine
+        if (extraStudy && focus != null) {
+            val plannedWords = words.asSequence().filterNot { needsPreview(it, source) }.map { it.id }.toSet()
+            val available = availableTasks(words, source, writing)
+            if (plannedWords.size == words.size) return available
+            return available.filter { it.wordId in plannedWords || it.key in focus }
+        }
         val eligible = eligibleWords(words).map { it.id }.toSet()
-        val focus = session.optJSONArray("tasks")?.strings()?.toSet()
         val available = if (shortSession && focus != null)
-            studyEngine.tasks(words, false, audioEnabled) + studyEngine.tasks(words, true, false)
-        else studyEngine.tasks(words, writing, audioEnabled)
-        return ListeningAvailability.filter(available, words, audioProvider).filter {
+            ListeningAvailability.filter(source.tasks(words, false, audioEnabled) + source.tasks(words, true, false), words, audioProvider)
+        else availableTasks(words, source, writing)
+        return available.filter {
             it.wordId in eligible && (!shortSession || focus == null || it.key in focus)
         }
     }
@@ -761,18 +832,26 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         touchPractice()
         clearQuestion()
         if (sessionFinished) { savePractice(); return }
-        val available = tasks()
-        val explicitFocus = shortSession && session.has("tasks")
-        val reviewed = session.optJSONArray("reviewed")?.strings()?.toSet().orEmpty()
-        val manualDrill = explicitFocus && !sessionUsesSchedule
-        val candidates = if (manualDrill) available.filter { it.key !in reviewed } else available
+        val focus = session.optJSONArray("tasks")?.strings()?.toSet()
+        val available = tasks(focus)
+        val extra = extraStudy
+        val manualDrill = shortSession && focus != null && !sessionUsesSchedule
+        fun earlyCandidates(): List<Task> {
+            val reviewed = session.optJSONArray("reviewed")?.strings()?.toSet().orEmpty()
+            return available.filter { it.key !in reviewed && (!extra || it.key in focus.orEmpty()) }
+        }
+        val candidates = if (manualDrill && !extra) earlyCandidates() else available
         // Scheduled study retains normal due times, learning priority and sibling spacing.
         // Only explicitly chosen drills can force an early review once per skill.
         current = if (packReview) {
             val byKey = candidates.associateBy { it.key }
             session.getJSONArray("tasks").strings().firstNotNullOfOrNull(byKey::get)
-        } else studyEngine.next(candidates, now = clock())
-            ?: if (manualDrill) studyEngine.nextEarlyReview(candidates) else null
+        } else {
+            val source = studyEngine
+            val extraNewTasks = if (extra && sessionUsesSchedule) focus.orEmpty() else emptySet()
+            source.next(candidates, now = clock(), extraNewTasks = extraNewTasks)
+                ?: if (manualDrill) source.nextEarlyReview(if (extra) earlyCandidates() else candidates) else null
+        }
         if (current == null && shortSession) session.put("finished", true)
         current?.takeIf { it.skill in characterSkills }?.let { task ->
             val source = studyEngine
@@ -805,21 +884,55 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     }
     fun save() = save(prefs.edit())
 
-    private fun save(editor: SharedPreferences.Editor, resetPractice: Boolean = false) {
+    private fun encodeProgress(progress: Map<String, Progress>, previous: JSONObject?): JSONObject {
+        val empty = Progress()
+        return JSONObject().apply {
+            progress.forEach { (key, state) ->
+                if (state == empty) return@forEach
+                val saved = previous?.optJSONObject(key)
+                val cached = decodedProgress[saved]
+                val encoded = if (saved != null && cached?.encodedHere == true && cached.state == state) saved
+                else writeProgress(state).also { decodedProgress[it] = CachedProgress(state.copy(), encodedHere = true) }
+                put(key, encoded)
+            }
+        }
+    }
+
+    private fun save(editor: SharedPreferences.Editor, resetPractice: Boolean = false, scoringAnswer: Boolean = false) {
+        // General saves may follow vocabulary or pack metadata edits. Scoring only
+        // changes the active pack, mixed-session packs, and shared progress.
+        if (!scoringAnswer) savedPackJson.clear()
         reviewSelection = null
         if (lastPracticeAt == 0L && (current != null || shortSession)) touchPractice()
         mixed?.let { mixedPrevious = it.engine.previous }
         flushMixed()
-        reconcileSharedProgress()
-        val progressJson = JSONObject()
-        engine.progress.filterValues { it != Progress() }.forEach { (key, p) -> progressJson.put(key, writeProgress(p)) }
+        // flushMixed already projected the live queue onto the pack states.
+        reconcileSharedProgress(useLiveProgress = false)
+        val progressJson = encodeProgress(engine.progress, packs.getJSONObject(activePackId).optJSONObject("progress"))
         val vocabulary = encodedWords()
         packs.put(activePackId, packs.getJSONObject(activePackId).put("name", packName).put("words", vocabulary)
             .put("selected", JSONArray(selected.toList())).put("progress", progressJson).put("step", engine.step))
+        savedPackJson.remove(activePackId)
         normalizePracticePacks()
         // Keep practice membership in the synced pack, alongside its word checkboxes.
-        packs.keys().forEach { id -> packs.getJSONObject(id).put("practice", id in practicePackIds) }
-        val packData = packs.toString()
+        packs.keys().forEach { id ->
+            val pack = packs.getJSONObject(id)
+            val enabled = id in practicePackIds
+            if (pack.opt("practice") != enabled) {
+                pack.put("practice", enabled)
+                savedPackJson.remove(id)
+            }
+        }
+        val packData = buildString {
+            append('{')
+            packs.keys().forEach { id ->
+                if (length > 1) append(',')
+                append(JSONObject.quote(id))
+                append(':')
+                append(savedPackJson.getOrPut(id) { packs.getJSONObject(id).toString() })
+            }
+            append('}')
+        }
         libraryRepository.stageEncoded(editor, packData)
             .putLong("lastPracticeAt", lastPracticeAt).putString("practiceDay", practiceDay).putString("shortSession", session.toString()).putString("introductions", introductions.toString())
             .putString("srsRetention", desiredRetention.toString()).putBoolean("onboardingDone", onboardingDone).putInt("dailyNewWords", dailyNewWords).putStringSet("practicePacks", practicePackIds.toSet()).putString("activePack", activePackId).putString("words", vocabulary).putStringSet("selected", selected.toSet())
@@ -967,17 +1080,29 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             .put("selected", JSONArray(incoming.map { it.id })).put("progress", JSONObject()).put("step", 0))
         switchPack(id)
     }
-    fun renamePack(name: String) {
+    fun renamePack(name: String, id: String = activePackId) {
+        require(packs.has(id)) { "Набор не найден." }
         require(name.trim().length in 1..80) { "Название должно содержать от 1 до 80 знаков." }
-        packs.getJSONObject(activePackId).put("name", name.trim()); save()
+        packs.getJSONObject(id).put("name", name.trim()); save()
     }
-    fun deletePack() {
-        require(packs.length() > 1) { "Нельзя удалить последний набор." }
-        val old = activePackId
-        require(isPackHidden(old) || visiblePackNames.size > 1) { "Оставьте хотя бы один видимый набор." }
-        switchPack(visiblePackNames.first { it.first != old }.first)
-        mixed = null; packs.remove(old); practicePackIds.remove(old)
+    fun deletePack(id: String = activePackId) {
+        require(packs.has(id)) { "Набор не найден." }
+        require(packs.length() > 1) { "Должен остаться хотя бы один набор." }
+        val remaining = visiblePackNames.filter { it.first != id }
+        require(remaining.isNotEmpty()) { "Оставьте хотя бы один видимый набор." }
+        val previousRoute = route
+        val practice = practicePackIds - id
+        val affectsPractice = id == activePackId || id in practicePackIds
+        if (id == activePackId) {
+            switchPack((remaining.firstOrNull { it.first in practice } ?: remaining.first()).first)
+        } else if (affectsPractice) {
+            invalidatePractice()
+        }
+        packs.remove(id)
+        practicePackIds.clear()
+        practicePackIds.addAll(practice)
         if (practicePackIds.isEmpty()) practicePackIds.add(activePackId)
+        route = if (affectsPractice && previousRoute == "quiz") "learn" else previousRoute
         save()
     }
     fun exportBackup(): String = LibraryBackup.encode(LibraryBackup.Data(syncSnapshot(), practicePackIds.toSet()))
@@ -1154,10 +1279,10 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             val tasks = taskEngine.tasks(vocabulary, false, true) + taskEngine.tasks(vocabulary, true, false)
             val tasksByWord = tasks.groupBy { it.wordId }
             fun state(task: Task): Progress? = shared[MixedStudy.Origin(id, task.wordId)]?.let { it[task.skill] } ?: progress[task.key]
-            fun isIntroduced(word: Word) = introductions.has(introductionKey(word)) ||
+            fun isIntroduced(word: Word) = hasIntroduction(word) ||
                 Skill.entries.any { state(Task(word.id, it))?.let { p -> p.attempts > 0 || p.mastered } == true }
             if (includeTotal) vocabulary.forEach { word ->
-                val identity = SharedWords.identity(word)
+                val identity = progressIdentity(word)
                 uniqueWords.add(identity)
                 if (isIntroduced(word)) introduced.add(identity)
                 tasksByWord[word.id].orEmpty().forEach { task -> uniqueTasks[identity to task.skill] = state(task) ?: Progress() }

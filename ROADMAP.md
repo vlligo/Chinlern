@@ -9,7 +9,7 @@ Remaining work from the direction agreed on 2026-11-24.
 
 ## Later work
 
-- **Text portability.** Add dedicated text import and export, and decide which file formats to support.
+- **Text portability.** Add dedicated text export and decide whether to support file-based import and export. Texts can already be imported by pasting JSON with optional sentence translations.
 - **Reading and recall.** Explore automatic sentence translation, automatic grading, and speech assessment.
 - **Dictionary coverage.** Evaluate additional packs for coverage, extraction quality, size, and licensing. Candidates include Chinese entries from English Wiktionary via Kaikki. Verify redistribution permission before considering BKRS. Decide whether to offer online lookup and follow the provider’s caching terms if one is selected.
 - **Storage.** Decide the schema and migration versioning for future lexical and sense normalization. Define reference behavior for cross-pack moves and for deleting and recreating cards before new annotations rely on those semantics.
@@ -17,7 +17,6 @@ Remaining work from the direction agreed on 2026-11-24.
 ## Pending verification
 
 - Verify example-sentence selection on the personal phone. Android rejected injected touch events during the previous attempts.
-- Run the shared-words UI checks on a disposable emulator. Inline search typing, backspace, results, and clearing passed on the personal phone.
 
 ## Design constraints
 

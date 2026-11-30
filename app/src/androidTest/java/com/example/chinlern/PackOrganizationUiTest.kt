@@ -1,23 +1,81 @@
 package com.example.chinlern
 
-import android.content.Context
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.widget.ListView
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.UiController
 import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.*
+import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.platform.app.InstrumentationRegistry
 import org.hamcrest.Matcher
+import org.hamcrest.Matchers.equalTo
 import org.junit.Assert.*
 import org.junit.Test
 
 class PackOrganizationUiTest {
+    @Test fun longInlineBranchKeepsSiblingBranchesReachableAndCancellingPreservesSelection() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        com.example.chinlern.data.ProfileStorage.open(context, "chinlearn_v1").edit().clear().commit()
+        val store = StudyStore(context)
+        val word = store.words.first()
+        val first = store.activePackId
+        store.renamePack("Lesson 00")
+        store.movePack(first, "Lessons")
+        for (index in 1..12) {
+            store.importPack("Lesson %02d".format(index), listOf(word))
+            store.movePack(store.activePackId, "Lessons")
+        }
+        store.importPack("Other", listOf(word))
+        store.movePack(store.activePackId, "Reference")
+        store.choosePracticePacks(setOf(first))
+        store.route = "words"; store.save()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            fun desc(text: String) = onView(withContentDescription(text))
+            fun tap(text: String) = onView(withText(text)).perform(click())
+            fun folder(path: String) = onData(equalTo(MainActivity.FolderTreeRow<Nothing>(path)))
+                .inAdapterView(isAssignableFrom(ListView::class.java))
+                .onChildView(withContentDescription("Папка: $path"))
+            onView(withText("Управление наборами и папками")).perform(scrollToLibraryControl(), click())
+            desc("Папка: Lessons").perform(click())
+            desc("Выбрать набор: Lesson 00").perform(click())
+            folder("Reference").perform(click())
+            desc("Набор: Other").check(matches(isDisplayed()))
+            folder("Lessons").check(matches(isDisplayed()))
+            desc("Выбрать набор: Lesson 00").check(matches(isChecked()))
+            folder("Lessons").perform(click())
+            desc("Набор: Other").check(matches(isDisplayed()))
+            folder("Lessons").perform(click())
+            desc("Действия с папкой: Lessons").perform(click())
+            tap("Переименовать папку")
+            onView(withHint("Название папки")).perform(replaceText("Reference"), closeSoftKeyboard())
+            tap("Сохранить")
+            onView(withHint("Название папки")).check(matches(hasErrorText("В этом месте уже есть папка с таким названием.")))
+            tap("Отмена")
+            desc("Выбрать набор: Lesson 00").check(matches(isChecked()))
+            tap("Переместить выбранные (1)")
+            tap("＋ Новая папка")
+            onView(withHint("Название папки")).perform(closeSoftKeyboard())
+            pressBack()
+            desc("Выбрать набор: Lesson 00").check(matches(isChecked()))
+            assertEquals("Lessons", StudyStore(context).packFolder(first))
+            desc("Набор: Lesson 00").perform(click())
+            tap("Переместить в папку")
+            tap("Reference")
+            desc("Набор: Lesson 00").check(matches(isDisplayed()))
+            assertEquals("Reference", StudyStore(context).packFolder(first))
+            assertEquals(setOf(first), StudyStore(context).practicePackIds)
+        }
+    }
+
     private fun dragTo(description: String) = object : ViewAction {
         override fun getConstraints(): Matcher<View> = isDisplayed()
         override fun getDescription() = "Long-press and drag to $description"
@@ -86,7 +144,6 @@ class PackOrganizationUiTest {
             assertFalse(StudyStore(context).isPackHidden(second))
             desc("Набор: Beta").perform(click()); tap("Переименовать / удалить"); tap("Удалить набор"); tap("Отмена")
             assertEquals(2, StudyStore(context).packNames.size)
-            onView(withText("Управление наборами и папками")).perform(scrollToLibraryControl(), click())
             desc("Набор: Beta").perform(click()); tap("Переименовать / удалить"); tap("Удалить набор"); tap("Удалить")
             scenario.recreate()
             assertEquals(listOf(first), StudyStore(context).packNames.map { it.first })

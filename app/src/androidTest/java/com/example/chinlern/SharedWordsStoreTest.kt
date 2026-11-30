@@ -13,6 +13,37 @@ class SharedWordsStoreTest {
     private val prefs get() = com.example.chinlern.data.ProfileStorage.open(context, "chinlearn_v1")
     @Before fun reset() { prefs.edit().clear().commit() }
 
+    @Test fun backfillKeepsCardContentSelectionAndPendingUndoAcrossReloads() {
+        val now = { 2_000_000_000_000L }
+        var store = StudyStore(context, clock = now)
+        val first = store.activePackId
+        val word = store.words.first()
+        val copy = word.copy(id = "copy", meanings = word.meanings + "водичка", hint = "своя подсказка")
+        store.importPack("Copy", listOf(copy))
+        val second = store.activePackId
+        store.selectLibraryWord(second, copy.id, false)
+        store.setPackHidden(second, true)
+        store.switchPack(first)
+        store.current = Task(word.id, Skill.WRITING)
+        store.recordAnswer(false)
+        val original = store.syncSnapshot()
+        val legacy = JSONObject(prefs.getString("packs", null)!!)
+        legacy.getJSONObject(second).put("progress", JSONObject())
+        val undo = JSONObject(prefs.getString("answerUndo", null)!!).apply { remove("shared") }
+        prefs.edit().putString("packs", legacy.toString()).putString("answerUndo", undo.toString()).commit()
+
+        store = StudyStore(context, clock = now)
+        assertEquals(Task(word.id, Skill.WRITING), store.current)
+        assertEquals(original, store.savedSyncSnapshot())
+        assertEquals(legacy.toString(), prefs.getString("beforeEquivalentGlossProgress", null))
+        assertEquals(listOf(copy), store.packWords(second))
+        assertTrue(store.libraryPacks(setOf(second)).single().selected.isEmpty())
+
+        store = StudyStore(context, clock = now)
+        assertTrue(store.ignoreAnswer())
+        assertTrue(store.syncSnapshot().values.all { JSONObject(it).getJSONObject("progress").length() == 0 })
+    }
+
     @Test fun singlePackAnswersReachUncheckedHiddenCopiesAndUndoRestoresEveryCopyAfterReload() {
         var store = StudyStore(context)
         val first = store.activePackId

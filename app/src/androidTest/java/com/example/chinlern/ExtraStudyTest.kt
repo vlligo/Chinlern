@@ -10,10 +10,12 @@ import androidx.test.espresso.ViewAction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.*
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.hamcrest.Matchers.not
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -99,6 +101,54 @@ class ExtraStudyTest {
         assertTrue(store.sessionFinished)
         assertEquals(5, store.sessionCount)
         assertEquals(0, store.dailyNewWords)
+    }
+
+    @Test fun duePlanTasksInterruptNewWordsOutsideTheDailyBudget() {
+        var now = System.currentTimeMillis()
+        var store = StudyStore(context, clock = { now })
+        store.dailyNewWords = 0
+        store.audioEnabled = false
+        val first = store.selectedStudyWords.first()
+        val second = store.selectedStudyWords[1]
+        store.introduce(first)
+        store.introduce(second)
+        val firstReview = Task(first.id, Skill.CHARACTER_MEANING)
+        val nextReview = Task(second.id, Skill.CHARACTER_MEANING)
+        val planned = store.extraStudyTasks(newWords = false)
+        planned.forEach { store.studyEngine.state(it).apply { attempts = 1; due = now + Fsrs.DAY } }
+        store.studyEngine.state(firstReview).due = now
+        store.studyEngine.state(nextReview).due = now + 1_000
+        assertTrue(store.extraStudyOptions().hasDue)
+        assertFalse(store.beginExtraStudy(newWords = false))
+        assertTrue(store.beginExtraStudy(newWords = true))
+        store.nextQuestion()
+        assertEquals(firstReview, store.current)
+        store.recordAnswer(true)
+
+        now += 1_000
+        store = StudyStore(context, clock = { now })
+        store.nextQuestion()
+        assertEquals(nextReview, store.current)
+        store.recordAnswer(true)
+        store.nextQuestion()
+        val newWord = store.studyWords.single { it.id == store.current!!.wordId }
+        assertTrue(store.needsPreview(newWord))
+        assertEquals(0, store.dailyNewWords)
+    }
+
+    @Test fun familiarPracticeRepeatsAnEarlierMistakeWhenItsPlanReviewBecomesDue() {
+        var now = System.currentTimeMillis()
+        val store = StudyStore(context, clock = { now })
+        store.introduce(store.selectedStudyWords.first())
+        val task = store.extraStudyTasks(newWords = false, writing = true).single()
+        store.studyEngine.state(task).apply { attempts = 3; due = now + Fsrs.DAY }
+        assertTrue(store.beginExtraStudy(newWords = false, writing = true))
+        store.nextQuestion()
+        assertEquals(task, store.current)
+        store.recordAnswer(false)
+        now = store.studyEngine.peek(task).due
+        store.nextQuestion()
+        assertEquals(task, store.current)
     }
 
     @Test fun refreshedExtraSessionKeepsNormalScheduling() {
@@ -260,18 +310,34 @@ class ExtraStudyTest {
         val store = StudyStore(context)
         store.dailyNewWords = 0; store.onboardingDone = true; store.route = "learn"; store.save()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            onView(withText("Хочу заниматься ещё")).check(doesNotExist())
             onView(withText("Учить ещё: 5 новых слов")).perform(scrollToPracticeControl())
             scenario.onActivity { screenshot(it, "extra-study-dashboard.png") }
             onView(withText("Учить ещё: 5 новых слов")).perform(click())
             onView(withText("Новое слово")).check(matches(isDisplayed()))
             scenario.onActivity { screenshot(it, "extra-study-preview.png") }
             onView(withText("Запомнил — к вопросам")).perform(click())
+            val introducedWordId = StudyStore(context).current!!.wordId
             onView(withText("Завершить занятие")).perform(scrollToPracticeControl(), click())
             onView(withText("Занятие завершено")).check(matches(isDisplayed()))
             scenario.onActivity { screenshot(it, "extra-study-results.png") }
             onView(withText("Учить ещё: 5 новых слов")).perform(scrollToPracticeControl(), click())
-            onView(withText("Новое слово")).check(matches(isDisplayed()))
-            assertEquals(0, StudyStore(context).dailyNewWords)
+            onView(withText("Новое слово")).check(doesNotExist())
+            val reopened = StudyStore(context)
+            assertEquals(introducedWordId, reopened.current?.wordId)
+            assertEquals(0, reopened.dailyNewWords)
+        }
+    }
+
+    @Test fun dashboardOffersNewWordsEvenWhenEarlyPracticeIsUnavailable() {
+        val store = StudyStore(context)
+        store.onboardingDone = true
+        store.selectedStudyWords.forEach(store::introduce)
+        store.save()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("Учить новые слова")).perform(scrollToPracticeControl())
+                .check(matches(not(isEnabled())))
+            onView(withText("Практиковать знакомые слова")).check(doesNotExist())
         }
     }
 

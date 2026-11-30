@@ -1,8 +1,8 @@
-# Chinlearn 2.5
+# Chinlearn 2.9
 
-- Identical words in different lists now share learning progress. Cards match when their written forms, pronunciation, and full set of meanings agree. Each list keeps its own checkboxes, hints, and examples. Practice across multiple lists schedules a matching word once.
-- Extra study follows the usual review schedule, including the spacing between questions for the same word. You can still introduce up to five more new words after reaching your daily limit.
-- Turn on **Номера и стрелки** in **Порядок черт** to see where each stroke starts and which direction it takes, including during step-by-step playback.
-- The Progress screen opens faster with large libraries, and the handwriting pad captures fast strokes more smoothly.
+- Import Chinese texts with sentence translations by pasting JSON. Tap a sentence to see its translation, or touch and hold a word to select, copy, or look it up.
+- Browse expandable folders in both the pack organizer and the practice selector. Collapsing a folder keeps your selections.
+- Scroll vocabulary behind the floating search bar and phone navigation. Practice answers now show a clearer verdict and next review date.
+- See more example sentences with pinyin, Russian translations, and grammar notes.
 
-Export a full library backup in **Настройки** before updating. Install the new APK over your existing app to keep your local data. If you sync across devices, update each device before resuming sync.
+Export a full library backup in **Настройки** before updating. Install **Chinlearn.apk** over your existing app to keep your local data. The APK is version 2.9 (version code 13).

@@ -24,9 +24,10 @@ import com.example.chinlern.dictionary.dictionaryReadingKey
 import com.example.chinlern.dictionary.dictionaryReading
 import com.example.chinlern.dictionary.dictionaryResults
 import com.example.chinlern.dictionary.readingLabel
+import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.withDragScrollbar
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.concurrent.Executors
 
 internal class ReaderWordSheet(
@@ -109,7 +110,7 @@ internal class ReaderWordSheet(
             })
             addView(actions)
             addView(View(context).apply { setBackgroundColor(WordCardUi.line) }, -1, dp(1))
-            addView(scroller, LinearLayout.LayoutParams(-1, -2))
+            addView(scroller.withDragScrollbar(), LinearLayout.LayoutParams(-1, -2))
         }
         dialog.behavior.maxHeight = context.resources.displayMetrics.heightPixels * 4 / 5
         dialog.setContentView(page, android.view.ViewGroup.LayoutParams(-1, -2))
@@ -161,7 +162,7 @@ internal class ReaderWordSheet(
         actions.addView(add, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4) })
         if (selected.sentence != quote) content.label(selected.sentence, 15f, maxLines = 4, color = WordCardUi.muted)
         content.action("Открыть во внешнем словаре") {
-            track(MaterialAlertDialogBuilder(context).setTitle("Открыть в словаре")
+            track(ScrollableDialogBuilder(context).setTitle("Открыть в словаре")
                 .setItems(arrayOf("Pleco", "Hanping")) { _, which -> external(quote, which == 0) }.show())
         }
 
@@ -265,7 +266,7 @@ internal class ReaderWordSheet(
         }.apply { contentDescription = "Порядок черт · ${forms.first()}" }, 8)
         if (cards.isNotEmpty()) append(ReadingUi.button(context, "Сохранить контекст") {
             if (cards.size == 1) saveContext(selection, cards.single())
-            else track(MaterialAlertDialogBuilder(context).setTitle("Сохранить контекст")
+            else track(ScrollableDialogBuilder(context).setTitle("Сохранить контекст")
                 .setItems(cards.map { "${it.packName} · ${it.word.meanings.joinToString("; ")}" }.toTypedArray()) { _, which ->
                     saveContext(selection, cards[which])
                 }.show())
@@ -277,7 +278,7 @@ internal class ReaderWordSheet(
         val button = ReadingUi.button(context, title()) {}
         button.setOnClickListener {
             val choices = listOf(null) + (readings + listOfNotNull(occurrence.current())).distinct()
-            track(MaterialAlertDialogBuilder(context).setTitle("Чтение в этом месте")
+            track(ScrollableDialogBuilder(context).setTitle("Чтение в этом месте")
                 .setSingleChoiceItems(choices.map { it ?: defaultLabel }.toTypedArray(),
                     choices.indexOf(occurrence.current())) { picker, index ->
                     occurrence.choose(choices[index])
@@ -294,7 +295,7 @@ internal class ReaderWordSheet(
             addWord(selection, custom) { sheet?.dismiss() }
             return
         }
-        track(MaterialAlertDialogBuilder(context).setTitle("Чтение и значение")
+        track(ScrollableDialogBuilder(context).setTitle("Чтение и значение")
             .setItems((choices.map { if (it.pinyin.isBlank()) it.meaning else "${it.pinyin} · ${it.meaning}" } +
                 "Ввести свои").toTypedArray()) { _, index ->
                 addWord(selection, choices.getOrElse(index) { custom }) { sheet?.dismiss() }

@@ -1,0 +1,6 @@
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/chinlern_reading_surface" />
+    <stroke android:width="1dp" android:color="@color/chinlern_pale_jade" />
+    <corners android:radius="16dp" />
+    <padding android:top="6dp" android:bottom="6dp" />
+</shape>

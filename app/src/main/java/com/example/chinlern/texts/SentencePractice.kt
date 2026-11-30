@@ -18,7 +18,8 @@ import com.example.chinlern.R
 import com.example.chinlern.StudyLayout
 import com.example.chinlern.WordCardUi.append
 import com.example.chinlern.WordCardUi.dp
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.withDragScrollbar
 
 internal class SentencePractice(
     private val context: Context,
@@ -36,7 +37,7 @@ internal class SentencePractice(
         val title = R.string.reader_sentence_practice
         val spans = ReaderSentences.spans(document.text)
         if (spans.isEmpty()) {
-            track(MaterialAlertDialogBuilder(context).setTitle(title)
+            track(ScrollableDialogBuilder(context).setTitle(title)
                 .setMessage("В тексте нет предложений для чтения.")
                 .setPositiveButton("Закрыть", null).show()) {}
             return
@@ -82,14 +83,15 @@ internal class SentencePractice(
                 context.dp(48), context.dp(48))
             addView(ReadingUi.title(context, context.getString(title), 22f),
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = context.dp(8) })
+            addView(ReadingUi.icon(context, R.drawable.ic_speaker, "Прослушать") { play(selection().quote) },
+                context.dp(48), context.dp(48))
         }
         page.addView(StudyLayout.centered(header, 680).apply { setBackgroundColor(barColor) }, MATCH_PARENT, WRAP_CONTENT)
         page.addView(ReadingUi.rule(context), MATCH_PARENT, context.dp(1))
-        page.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        page.addView(scroll.withDragScrollbar(), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         page.addView(ReadingUi.rule(context), MATCH_PARENT, context.dp(1))
 
-        content.addView(ReadingUi.icon(context, R.drawable.ic_speaker, "Прослушать") { play(selection().quote) }, context.dp(48), context.dp(48))
-        content.append(reveal, 8)
+        content.append(reveal)
         content.append(passage, 12)
         content.append(ReadingUi.button(context, "Запомнить предложение", primary = true) {
             stopAudio()

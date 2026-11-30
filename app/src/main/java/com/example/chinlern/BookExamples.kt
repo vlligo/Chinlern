@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class BookExamples(catalog: JSONObject) {
+internal class BookExamples(catalog: JSONObject, private val supplemental: Boolean = false) {
     private val cards = catalog.getJSONObject("cards")
     private val examples = catalog.getJSONArray("examples")
 
@@ -25,14 +25,22 @@ internal class BookExamples(catalog: JSONObject) {
             val entry = cards.optJSONObject(word.optString("hanzi")) ?: continue
             if (!entry.getString("numbered").equals(word.optString("numbered"), ignoreCase = true)) continue
             val senses = entry.getJSONArray("senses")
-            val meanings = word.getJSONArray("meanings").asMeanings()
-            if ((0 until senses.length()).none { senses.getJSONArray(it).asMeanings() == meanings }) continue
-            if (listOf("example", "examplePinyin", "exampleTranslation").any { word.optString(it).isNotBlank() }) continue
+            val ignoreGlossNote = entry.optBoolean("ignoreGlossNote")
+            val meanings = word.getJSONArray("meanings").asMeanings(ignoreGlossNote)
+            if ((0 until senses.length()).none { senses.getJSONArray(it).asMeanings(ignoreGlossNote) == meanings }) continue
+            val hasExample = exampleFields.any { word.optString(it).isNotBlank() }
             val row = examples.getJSONArray(entry.getInt("row"))
-            word.put("example", row.getString(0)).put("examplePinyin", row.getString(1))
-                .put("exampleTranslation", row.getString(2))
             val hint = word.optString("hint")
             val note = row.getString(3)
+            if (hasExample) {
+                if (supplemental && hint.isBlank() && note.isNotBlank()) {
+                    word.put("hint", note)
+                    changed = true
+                }
+                continue
+            }
+            word.put("example", row.getString(0)).put("examplePinyin", row.getString(1))
+                .put("exampleTranslation", row.getString(2))
             val combined = listOf(hint, note).filter { it.isNotBlank() }.joinToString("\n\n")
             if (note !in hint && combined.length <= 2000) word.put("hint", combined)
             changed = true
@@ -40,15 +48,28 @@ internal class BookExamples(catalog: JSONObject) {
         return if (changed) (root ?: words).toString() else text
     }
 
-    private fun JSONArray.asMeanings() = (0 until length()).map { Answers.meaning(getString(it)) }.toSet()
+    private fun JSONArray.asMeanings(ignoreGlossNote: Boolean) = (0 until length()).map { index ->
+        val meaning = getString(index)
+        Answers.meaning(if (ignoreGlossNote) meaning.replace(trailingGlossNote, "") else meaning)
+    }.toSet()
 
     companion object {
+        private val trailingGlossNote = Regex("\\s+\\([^()]*\\)\\s*$")
+        private val exampleFields = listOf("example", "examplePinyin", "exampleTranslation")
+
         fun migrate(context: Context, prefs: SharedPreferences) {
-            if (prefs.getBoolean("bookExamplesV1", false)) return
-            val catalog = context.assets.open("book-examples.json").bufferedReader().use { BookExamples(JSONObject(it.readText())) }
+            migrateCatalog(context, prefs, "book-examples.json", "bookExamplesV1")
+            migrateCatalog(context, prefs, "supplemental-examples.json", "supplementalExamplesV1", supplemental = true)
+        }
+
+        private fun migrateCatalog(
+            context: Context, prefs: SharedPreferences, asset: String, marker: String, supplemental: Boolean = false
+        ) {
+            if (prefs.getBoolean(marker, false)) return
+            val catalog = context.assets.open(asset).bufferedReader().use { BookExamples(JSONObject(it.readText()), supplemental) }
             val editor = prefs.edit()
             val packs = JSONObject(prefs.getString("packs", "{}")!!)
-            var changed = false
+            val originalPackWords = JSONObject()
             for (id in packs.keys()) {
                 val pack = packs.getJSONObject(id)
                 if (!pack.has("words")) continue
@@ -56,15 +77,23 @@ internal class BookExamples(catalog: JSONObject) {
                 val updated = catalog.fill(original)
                 if (updated != original) {
                     pack.put("words", updated)
-                    changed = true
+                    originalPackWords.put(id, original)
                 }
             }
-            if (changed) editor.putString("packs", packs.toString())
+            val recovery = JSONObject()
+            if (originalPackWords.length() > 0) {
+                editor.putString("packs", packs.toString())
+                recovery.put("packs", originalPackWords)
+            }
             prefs.getString("words", null)?.let { original ->
                 val updated = catalog.fill(original)
-                if (updated != original) editor.putString("words", updated)
+                if (updated != original) {
+                    editor.putString("words", updated)
+                    recovery.put("activeWords", original)
+                }
             }
-            editor.putBoolean("bookExamplesV1", true).apply()
+            if (supplemental && recovery.length() > 0) editor.putString("beforeSupplementalExamples", recovery.toString())
+            editor.putBoolean(marker, true).apply()
         }
     }
 }

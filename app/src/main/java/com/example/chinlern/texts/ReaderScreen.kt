@@ -1,18 +1,26 @@
 package com.example.chinlern.texts
 
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
+import android.graphics.CornerPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.icu.text.BreakIterator
 import android.os.Handler
 import android.os.Looper
+import android.text.Layout
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
@@ -21,12 +29,15 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.appcompat.view.ContextThemeWrapper
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -39,7 +50,9 @@ import com.example.chinlern.VocabularyLookup
 import com.example.chinlern.WordDetailsSheet
 import com.example.chinlern.WordCardUi
 import com.example.chinlern.dictionary.OfflineDictionary
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.withDragScrollbar
+import java.util.Locale
 import java.util.concurrent.Executors
 
 internal class ReaderScreen(
@@ -59,6 +72,30 @@ internal class ReaderScreen(
     private val dialog = Dialog(context, R.style.Theme_Chinlern)
     private val passage = PassageView(context)
     private val scroll = ScrollView(context)
+    private val passageFrame = FrameLayout(context)
+    private val wordAnchor = View(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+    private var wordMenu: PopupMenu? = null
+    private val sentenceTranslations = document.sentenceTranslations
+    private val translationText = ReadingUi.text(context, "", 17f).apply {
+        setPadding(dp(14), dp(8), dp(18), dp(8))
+        setTextIsSelectable(true)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val translationRow = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = roundedSurface(R.color.chinlern_paper, R.color.chinlern_reading_gold_wash)
+        visibility = View.GONE
+        addView(object : NestedScrollView(context) {
+            override fun onMeasure(width: Int, height: Int) {
+                val limit = dp(112)
+                val size = if (MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED) limit
+                    else minOf(limit, MeasureSpec.getSize(height))
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(size, MeasureSpec.AT_MOST))
+            }
+        }.apply { addView(translationText, MATCH_PARENT, WRAP_CONTENT) }.withDragScrollbar(),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(ReadingUi.icon(context, R.drawable.ic_close, "Скрыть перевод", ::hideSentenceTranslation), dp(48), dp(48))
+    }
     private val boundaries = BreakIterator.getCharacterInstance().run {
         setText(document.text)
         generateSequence(first()) { next().takeUnless { it == BreakIterator.DONE } }.toList().toIntArray()
@@ -110,12 +147,13 @@ internal class ReaderScreen(
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
             marginStart = dp(8); marginEnd = dp(8)
         })
+        toolbar.addView(ReadingUi.icon(context, R.drawable.ic_text_size, "Настройки чтения", ::showTypography), dp(48), dp(48))
         toolbar.addView(ReadingUi.icon(context, R.drawable.ic_list_more, "Действия с текстом") {
             val menu = listOf(
                 "Учить фрагмент" to ::pickFragment,
                 context.getString(R.string.reader_sentence_practice) to { practiceSentences(this) }
             ) + actions
-            track(MaterialAlertDialogBuilder(context).setTitle("Действия с текстом")
+            track(ScrollableDialogBuilder(context).setTitle("Действия с текстом")
                 .setItems(menu.map { it.first }.toTypedArray()) { _, index -> menu[index].second() }
                 .show())
         }, dp(48), dp(48))
@@ -141,8 +179,6 @@ internal class ReaderScreen(
                 minHeight = dp(48)
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
         }
-        controls.addView(ReadingUi.icon(context, R.drawable.ic_text_size, "Настройки чтения", ::showTypography),
-            LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
         positionLabel?.let { label ->
             label.gravity = Gravity.END or Gravity.CENTER_VERTICAL
             label.textSize = 13f
@@ -152,6 +188,16 @@ internal class ReaderScreen(
             controls.addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
         header.addView(StudyLayout.centered(controls, 680), MATCH_PARENT, WRAP_CONTENT)
+        if (sentenceTranslations.isNotEmpty()) {
+            val translationCard = FrameLayout(context).apply {
+                addView(translationRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    marginStart = dp(20)
+                    marginEnd = dp(20)
+                    bottomMargin = dp(10)
+                })
+            }
+            header.addView(StudyLayout.centered(translationCard, 680), MATCH_PARENT, WRAP_CONTENT)
+        }
         page.addView(header, MATCH_PARENT, WRAP_CONTENT)
         if (progress == null) page.addView(ReadingUi.rule(context), MATCH_PARENT, dp(1))
         else page.addView(progress, MATCH_PARENT, dp(3))
@@ -165,15 +211,27 @@ internal class ReaderScreen(
             setPadding(0, 0, 0, dp(16))
         })
         passage.setTextColor(ContextCompat.getColor(context, R.color.chinlern_ink))
-        passage.highlightColor = ContextCompat.getColor(context, R.color.chinlern_reading_gold_wash)
+        passage.highlightColor = ContextCompat.getColor(context, R.color.chinlern_pale_jade)
         passage.text = document.text
         applyStyle()
         WordDetailsSheet.enableWordLookup(passage, {}, ::select) { start, end -> memorize(selectionFor(start, end)) }
         passage.tap = { offset ->
-            val span = wordAt(offset)
-            if (span == null) passage.highlight = null else {
-                select(span.start, span.end)
-                if (annotations == null && span !in suppliedNotes) pendingTap = offset
+            if (sentenceTranslations.isNotEmpty()) showSentenceTranslation(offset)
+            else {
+                val span = wordAt(offset)
+                if (span == null) passage.highlight = null else {
+                    select(span.start, span.end)
+                    if (annotations == null && span !in suppliedNotes) pendingTap = offset
+                }
+            }
+        }
+        passage.longPress = ::showWordMenu
+        if (sentenceTranslations.isNotEmpty()) {
+            ViewCompat.addAccessibilityAction(passage, "Показать перевод предложения") { _, _ ->
+                val point = offset()
+                val sentence = sentenceTranslations.firstOrNull { it.end > point } ?: sentenceTranslations.last()
+                showSentenceTranslation(maxOf(point.coerceAtMost(sentence.end - 1), sentence.start))
+                true
             }
         }
         ViewCompat.addAccessibilityAction(passage, "Найти слово") { _, _ ->
@@ -182,14 +240,15 @@ internal class ReaderScreen(
             adjust(library.select(document, first.start, first.end), chosen = ::openSelection)
             true
         }
-        content.addView(passage, MATCH_PARENT, WRAP_CONTENT)
+        passageFrame.addView(passage, MATCH_PARENT, WRAP_CONTENT)
+        passageFrame.addView(wordAnchor, 1, 1)
+        content.addView(passageFrame, MATCH_PARENT, WRAP_CONTENT)
         passage.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (inlinePinyin && right - left != oldRight - oldLeft &&
                 right - left - passage.totalPaddingLeft - passage.totalPaddingRight != rubyWidth) {
                 passage.post { if (dialog.isShowing) renderPassage() }
             }
         }
-        scroll.isVerticalScrollBarEnabled = false
         scroll.clipToPadding = false
         scroll.addView(StudyLayout.centered(content, 680), MATCH_PARENT, WRAP_CONTENT)
         scroll.setOnScrollChangeListener { _, _, y, _, previous ->
@@ -199,7 +258,7 @@ internal class ReaderScreen(
             }
         }
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateIndicator() }
-        page.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        page.addView(scroll.withDragScrollbar(), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(page)
         dialog.window?.let { window ->
@@ -221,13 +280,83 @@ internal class ReaderScreen(
         refreshWords()
     }
 
+    private fun showSentenceTranslation(offset: Int) {
+        val index = sentenceTranslations.binarySearchBy(offset) { it.start }
+        val sentence = sentenceTranslations.getOrNull(if (index < 0) -index - 2 else index)
+            ?.takeIf { offset < it.end }
+        passage.sentenceHighlight = sentence?.let { ReaderWords.Span(it.start, it.end) }
+        translationText.text = sentence?.translation ?: "Перевода для этого предложения нет."
+        (translationText.parent as View).scrollTo(0, 0)
+        translationRow.visibility = View.VISIBLE
+    }
+
+    private fun hideSentenceTranslation() {
+        translationRow.visibility = View.GONE
+        passage.sentenceHighlight = null
+    }
+
+    private fun showWordMenu(offset: Int, x: Float, y: Float): Boolean {
+        if (offset !in document.text.indices) return false
+        val fallback by lazy {
+            val hit = boundaries.binarySearch(offset).let { if (it < 0) boundaries[-it - 2] else offset }
+            BreakIterator.getWordInstance(Locale.SIMPLIFIED_CHINESE).run {
+                setText(document.text)
+                val start = if (isBoundary(hit)) hit else preceding(hit)
+                selectionFor(start, following(start))
+            }
+        }
+        fun selection(): TextLibrary.Selection {
+            val word = wordAt(offset)
+            return if (word != null && (annotations != null || word in suppliedNotes)) {
+                library.select(document, word.start, word.end)
+            } else fallback
+        }
+        wordAnchor.translationX = x
+        wordAnchor.translationY = y
+        val word = selection()
+        passage.highlight = ReaderWords.Span(word.start, word.end)
+        var openingDetails = false
+        val themedContext = ContextThemeWrapper(context, R.style.ThemeOverlay_Chinlern_ReaderMenu)
+        val menu = PopupMenu(themedContext, wordAnchor).apply {
+            setForceShowIcon(true)
+            menu.add("Выделить").setIcon(R.drawable.ic_reader_select).setOnMenuItemClickListener {
+                adjust(selection(), title = "Выделить фрагмент", confirm = "Подробнее",
+                    copyFragment = true, chosen = ::openSelection)
+                true
+            }
+            menu.add("Копировать").setIcon(R.drawable.ic_reader_copy).setOnMenuItemClickListener {
+                copy(selection())
+                true
+            }
+            menu.add("Подробнее").setIcon(R.drawable.ic_reader_info).setOnMenuItemClickListener {
+                openingDetails = true
+                val selected = selection()
+                select(selected.start, selected.end)
+                if (annotations == null && passage.highlight !in suppliedNotes) pendingTap = offset
+                true
+            }
+        }
+        menu.setOnDismissListener {
+            wordMenu = null
+            if (!openingDetails) passage.highlight = null
+        }
+        wordMenu = menu
+        menu.show()
+        return true
+    }
+
+    private fun copy(selection: TextLibrary.Selection) {
+        context.getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText(document.title, selection.quote))
+    }
+
     private fun showTranslation() {
         val translated = ReadingUi.text(context, document.translation).apply {
             setPadding(dp(24), dp(12), dp(24), dp(16))
             setTextIsSelectable(true)
         }
-        track(MaterialAlertDialogBuilder(context).setTitle("Перевод")
-            .setView(NestedScrollView(context).apply { addView(translated, MATCH_PARENT, WRAP_CONTENT) })
+        track(ScrollableDialogBuilder(context).setTitle("Перевод")
+            .setView(NestedScrollView(context).apply { addView(translated, MATCH_PARENT, WRAP_CONTENT) }.withDragScrollbar())
             .setPositiveButton("Закрыть", null).show())
     }
 
@@ -267,8 +396,8 @@ internal class ReaderScreen(
             listOf("Плотный", "Обычный", "Широкий"), style.spacing, LinearLayout.VERTICAL) {
             changeStyle(style.copy(spacing = it))
         }
-        track(MaterialAlertDialogBuilder(context).setTitle("Настройки чтения")
-            .setView(NestedScrollView(context).apply { addView(content) })
+        track(ScrollableDialogBuilder(context).setTitle("Настройки чтения")
+            .setView(NestedScrollView(context).apply { addView(content) }.withDragScrollbar())
             .setPositiveButton("Готово", null).show())
     }
 
@@ -289,6 +418,7 @@ internal class ReaderScreen(
 
     fun jumpTo(selection: TextLibrary.Selection) {
         pendingTap = null
+        hideSentenceTranslation()
         passage.highlight = ReaderWords.Span(selection.start, selection.end)
         if (!scroll.isLaidOut || scroll.isLayoutRequested || restoringOffset) restoreAfterLayout(selection.start)
         else {
@@ -379,7 +509,7 @@ internal class ReaderScreen(
             return
         }
         adjust(library.select(document, selectionStart, selectionEnd), "Фрагмент для запоминания",
-            "Сохранить фрагмент", TextRecall.MAX_LENGTH, memorize)
+            "Сохранить фрагмент", TextRecall.MAX_LENGTH, chosen = memorize)
     }
 
     private fun openSelection(selection: TextLibrary.Selection) {
@@ -405,7 +535,7 @@ internal class ReaderScreen(
     private fun adjust(
         selection: TextLibrary.Selection, title: String = "Изменить границы",
         confirm: String = "Найти слово", maximum: Int = Int.MAX_VALUE,
-        chosen: (TextLibrary.Selection) -> Unit
+        copyFragment: Boolean = false, chosen: (TextLibrary.Selection) -> Unit
     ) {
         var start = boundaries.binarySearch(selection.start)
         var end = boundaries.binarySearch(selection.end)
@@ -414,44 +544,75 @@ internal class ReaderScreen(
             setPadding(dp(20), dp(8), dp(20), dp(8))
         }
         val preview = ReadingUi.text(context, "", 23f).apply {
-            setPadding(0, dp(4), 0, dp(12))
+            background = roundedSurface(R.color.chinlern_reading_surface, R.color.chinlern_pale_jade)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             maxLines = if (maximum == Int.MAX_VALUE) 3 else 5
             ellipsize = TextUtils.TruncateAt.END
-            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         column.addView(preview)
-        val movements = listOf("Начало влево" to (-1 to 0), "Начало вправо" to (1 to 0),
-            "Конец влево" to (0 to -1), "Конец вправо" to (0 to 1))
+        val selectionColor = ContextCompat.getColor(context, R.color.chinlern_pale_jade)
         fun allowed(left: Int, right: Int) = left >= 0 && right <= boundaries.lastIndex && left < right &&
             boundaries[right] - boundaries[left] <= maximum
-        val buttons = mutableListOf<android.widget.Button>()
+        val boundariesChanged = mutableListOf<() -> Unit>()
         fun refresh() {
-            preview.text = document.text.substring(boundaries[start], boundaries[end])
-            movements.forEachIndexed { index, (_, move) ->
-                buttons[index].isEnabled = allowed(start + move.first, end + move.second)
-            }
-        }
-        movements.chunked(2).forEach { row ->
-            val controls = LinearLayout(context)
-            row.forEachIndexed { index, (label, move) ->
-                val button = ReadingUi.button(context, label) {
-                    start += move.first
-                    end += move.second
-                    refresh()
+            val text = document.text
+            val from = boundaries[start]
+            val to = boundaries[end]
+            val before = text.substring(boundaries[(start - 8).coerceAtLeast(0)], from).substringAfterLast('\n')
+            val after = text.substring(to, boundaries[(end + 8).coerceAtMost(boundaries.lastIndex)]).substringBefore('\n')
+            preview.text = SpannableStringBuilder().apply {
+                if (before.isNotEmpty()) {
+                    append(before, ForegroundColorSpan(WordCardUi.muted), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                buttons.add(button)
-                controls.addView(button, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                    if (index > 0) marginStart = dp(8)
-                })
+                append(text.substring(from, to), BackgroundColorSpan(selectionColor), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (after.isNotEmpty()) {
+                    append(after, ForegroundColorSpan(WordCardUi.muted), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
-            column.addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            boundariesChanged.forEach { it() }
+        }
+        fun boundaryRow(label: String, isStart: Boolean) {
+            val row = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, dp(4), 0)
+            }
+            row.addView(ReadingUi.text(context, label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            listOf("влево" to R.drawable.ic_stroke_back, "вправо" to R.drawable.ic_reader_next)
+                .forEachIndexed { index, (direction, icon) ->
+                    val step = if (index == 0) -1 else 1
+                    val left = if (isStart) step else 0
+                    val right = if (isStart) 0 else step
+                    val button = ReadingUi.icon(context, icon, "$label $direction") {
+                        start += left
+                        end += right
+                        refresh()
+                    }
+                    row.addView(button, dp(48), dp(48))
+                    boundariesChanged.add { button.isEnabled = allowed(start + left, end + right) }
+                }
+            column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                if (isStart) topMargin = dp(8)
+            })
+        }
+        boundaryRow("Начало", isStart = true)
+        boundaryRow("Конец", isStart = false)
+        fun selected() = library.select(document, boundaries[start], boundaries[end])
+        lateinit var selectionDialog: Dialog
+        if (copyFragment) {
+            column.addView(ReadingUi.button(context, "Учить фрагмент") {
+                selectionDialog.dismiss()
+                memorize(selected())
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         refresh()
-        track(MaterialAlertDialogBuilder(context).setTitle(title)
-            .setView(column).setNegativeButton("Отмена", null)
-            .setPositiveButton(confirm) { _, _ ->
-                chosen(library.select(document, boundaries[start], boundaries[end]))
-            }.show())
+        val builder = ScrollableDialogBuilder(context).setTitle(title)
+            .setView(NestedScrollView(context).apply { addView(column) }.withDragScrollbar())
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton(confirm) { _, _ -> chosen(selected()) }
+        if (copyFragment) builder.setNeutralButton("Копировать") { _, _ -> copy(selected()) }
+        selectionDialog = builder.show()
+        track(selectionDialog)
     }
 
     private fun renderPassage() {
@@ -488,7 +649,7 @@ internal class ReaderScreen(
         val target = preservedOffset ?: 0
         val layout = passage.layout
         val y = if (target == 0 || layout == null) 0
-            else passage.top + passage.totalPaddingTop + layout.getLineTop(layout.getLineForOffset(target))
+            else passageFrame.top + passage.totalPaddingTop + layout.getLineTop(layout.getLineForOffset(target))
         scroll.scrollTo(0, y)
         restoringOffset = false
         positionChanged()
@@ -521,7 +682,7 @@ internal class ReaderScreen(
     }
 
     fun offset(): Int = preservedOffset ?: passage.layout?.let { layout ->
-        val top = (scroll.scrollY - passage.top - passage.totalPaddingTop).coerceAtLeast(0)
+        val top = (scroll.scrollY - passageFrame.top - passage.totalPaddingTop).coerceAtLeast(0)
         layout.getLineStart(layout.getLineForVertical(top))
     } ?: 0
 
@@ -544,9 +705,16 @@ internal class ReaderScreen(
         if (finished) return
         savePosition()
         finished = true
+        wordMenu?.dismiss()
         details.close()
         worker.shutdownNow()
     }
+    private fun roundedSurface(fill: Int, border: Int) = GradientDrawable().apply {
+        setColor(ContextCompat.getColor(context, fill))
+        setStroke(dp(1), ContextCompat.getColor(context, border))
+        cornerRadius = dp(14).toFloat()
+    }
+
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
     private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, context.resources.displayMetrics)
 
@@ -559,60 +727,110 @@ internal class ReaderScreen(
         }
 
         var tap: (Int) -> Unit = {}
+        var longPress: (Int, Float, Float) -> Boolean = { _, _, _ -> false }
+        var sentenceHighlight: ReaderWords.Span? = null
+            set(value) { field = value; invalidate() }
         var highlight: ReaderWords.Span? = null
             set(value) { field = value; invalidate() }
         private val highlightPath = Path()
+        private val lineBounds = Path()
+        private val visibleBounds = Rect()
+        private val sentenceColor = ContextCompat.getColor(context, R.color.chinlern_reading_gold_wash)
+        private val wordColor = ContextCompat.getColor(context, R.color.chinlern_pale_jade)
         private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ContextCompat.getColor(context, R.color.chinlern_reading_gold_wash)
+            pathEffect = CornerPathEffect(5 * resources.displayMetrics.density)
         }
         private var hadSelection = false
+        private var pressedX = 0f
+        private var pressedY = 0f
+        private var pressHandled = false
         private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(event: MotionEvent) = true
 
             override fun onSingleTapUp(event: MotionEvent): Boolean {
-                if (hadSelection) return false
-                val layout = layout ?: return false
-                val x = event.x - totalPaddingLeft
-                val y = (event.y - totalPaddingTop).toInt()
-                if (y !in 0 until layout.height) return false
-                val line = layout.getLineForVertical(y)
-                if (x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return false
-                val caret = layout.getOffsetForHorizontal(line, x)
-                val annotated = text as? Spanned
-                annotated?.getSpans(caret, caret, ReaderRubySpan::class.java)?.forEach { ruby ->
-                    val start = annotated.getSpanStart(ruby)
-                    val end = annotated.getSpanEnd(ruby)
-                    if (layout.getLineForOffset(start) == line) {
-                        val left = layout.getPrimaryHorizontal(start)
-                        if (x >= left && x < left + ruby.getSize(paint, annotated, start, end, null)) {
-                            tap(start)
-                            return true
-                        }
-                    }
-                }
-                val start = layout.getLineStart(line)
-                val leftHalf = x < layout.getPrimaryHorizontal(caret)
-                val rtl = caret < text.length && layout.isRtlCharAt(caret)
-                val hit = if (caret > start && (caret == text.length || leftHalf != rtl)) caret - 1 else caret
-                tap(hit)
+                if (hadSelection || pressHandled) return false
+                val offset = offsetAt(event.x, event.y) ?: return false
+                tap(offset)
                 return true
             }
-        })
+        }).apply {
+            // Consecutive taps can target different sentences.
+            setOnDoubleTapListener(null)
+        }
+
+        init {
+            setOnLongClickListener {
+                val offset = offsetAt(pressedX, pressedY)
+                pressHandled = offset != null && longPress(offset, pressedX, pressedY)
+                pressHandled
+            }
+        }
+
+        private fun offsetAt(viewX: Float, viewY: Float): Int? {
+            val layout = layout ?: return null
+            val x = viewX - totalPaddingLeft
+            val y = viewY - totalPaddingTop
+            if (y < 0 || y >= layout.height) return null
+            val line = layout.getLineForVertical(y.toInt())
+            if (x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return null
+            val caret = layout.getOffsetForHorizontal(line, x)
+            val annotated = text as? Spanned
+            annotated?.getSpans(caret, caret, ReaderRubySpan::class.java)?.forEach { ruby ->
+                val start = annotated.getSpanStart(ruby)
+                val end = annotated.getSpanEnd(ruby)
+                if (layout.getLineForOffset(start) == line) {
+                    val left = layout.getPrimaryHorizontal(start)
+                    if (x >= left && x < left + ruby.getSize(paint, annotated, start, end, null)) return start
+                }
+            }
+            val start = layout.getLineStart(line)
+            val leftHalf = x < layout.getPrimaryHorizontal(caret)
+            val rtl = caret < text.length && layout.isRtlCharAt(caret)
+            return if (caret > start && (caret == text.length || leftHalf != rtl)) caret - 1 else caret
+        }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) hadSelection = hasSelection()
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                hadSelection = hasSelection()
+                pressedX = event.x
+                pressedY = event.y
+                pressHandled = false
+            }
             val handled = super.onTouchEvent(event)
             detector.onTouchEvent(event)
             return handled
         }
 
-        override fun onDraw(canvas: Canvas) {
-            highlight?.let { span ->
+        private fun drawHighlight(canvas: Canvas, layout: Layout, span: ReaderWords.Span, color: Int) {
+            if (!canvas.getClipBounds(visibleBounds)) return
+            val first = layout.getLineForOffset(span.start)
+            val last = layout.getLineForOffset(span.end - 1)
+            val topLine = layout.getLineForVertical(visibleBounds.top)
+            val bottomLine = layout.getLineForVertical(visibleBounds.bottom)
+            highlightPaint.color = color
+            for (line in maxOf(first, topLine)..minOf(last, bottomLine)) {
+                val start = maxOf(span.start, layout.getLineStart(line))
+                val end = minOf(span.end, layout.getLineVisibleEnd(line))
+                if (start >= end) continue
                 highlightPath.reset()
-                layout?.getSelectionPath(span.start, span.end, highlightPath)
+                layout.getSelectionPath(start, end, highlightPath)
+                lineBounds.reset()
+                val bottom = layout.getLineBottom(line) -
+                    if (line < layout.lineCount - 1) lineSpacingExtra / 2 else 0f
+                lineBounds.addRect(layout.getLineLeft(line), layout.getLineTop(line).toFloat(),
+                    layout.getLineRight(line), bottom, Path.Direction.CW)
+                highlightPath.op(lineBounds, Path.Op.INTERSECT)
+                canvas.drawPath(highlightPath, highlightPaint)
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val layout = layout
+            if (layout != null && (sentenceHighlight != null || highlight != null)) {
                 canvas.save()
                 canvas.translate(totalPaddingLeft.toFloat(), totalPaddingTop.toFloat())
-                canvas.drawPath(highlightPath, highlightPaint)
+                sentenceHighlight?.let { drawHighlight(canvas, layout, it, sentenceColor) }
+                highlight?.let { drawHighlight(canvas, layout, it, wordColor) }
                 canvas.restore()
             }
             super.onDraw(canvas)

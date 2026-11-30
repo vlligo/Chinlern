@@ -18,7 +18,8 @@ import com.example.chinlern.R
 import com.example.chinlern.StudyLayout
 import com.example.chinlern.WordCardUi
 import com.example.chinlern.WordCardUi.append
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.withDragScrollbar
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
@@ -36,7 +37,7 @@ internal class TextRecallDialogs(
     fun learn(document: TextLibrary.Document) = safely {
         val fragments = ReaderSentences.forRecall(document.text)
         if (fragments.isEmpty()) {
-            track(MaterialAlertDialogBuilder(context).setTitle(R.string.reader_learn_text)
+            track(ScrollableDialogBuilder(context).setTitle(R.string.reader_learn_text)
                 .setMessage("В тексте нет фрагментов для обучения.")
                 .setPositiveButton("Закрыть", null).show())
             return@safely
@@ -55,7 +56,7 @@ internal class TextRecallDialogs(
             }
         }
         if (pending.isNotEmpty()) start(pending)
-        else track(MaterialAlertDialogBuilder(context).setTitle(document.title)
+        else track(ScrollableDialogBuilder(context).setTitle(document.title)
             .setMessage("Все фрагменты пройдены.")
             .setPositiveButton("Пройти ещё раз") { _, _ -> start(fragments.indices.toList()) }
             .setNegativeButton("Закрыть", null).show())
@@ -63,9 +64,9 @@ internal class TextRecallDialogs(
 
     fun dashboard() {
         val queue = recall.queue()
-        val prompt = MaterialAlertDialogBuilder(context).setTitle("Повторение текстов").setNegativeButton("Закрыть", null)
+        val prompt = ScrollableDialogBuilder(context).setTitle("Повторение текстов").setNegativeButton("Закрыть", null)
         if (queue.targets.isEmpty()) {
-            prompt.setMessage("Откройте текст и выберите «Учить фрагмент».")
+            prompt.setMessage("Пока нет фрагментов для повторения.")
         } else {
             prompt.setMessage("К повторению · ${queue.due.size}\nВсего фрагментов · ${queue.targets.size}")
             if (queue.due.isNotEmpty()) prompt.setPositiveButton("Начать повторение") { _, _ -> practice(queue.due) }
@@ -81,7 +82,7 @@ internal class TextRecallDialogs(
             val schedule = if (target.reviews == 0) "Новый фрагмент" else dueLabel(target.due)
             "${target.title}\n$preview\n$schedule"
         }
-        track(MaterialAlertDialogBuilder(context).setTitle("Все фрагменты")
+        track(ScrollableDialogBuilder(context).setTitle("Все фрагменты")
             .setItems(labels.toTypedArray()) { _, index -> manageTarget(targets[index]) }
             .setNegativeButton("Закрыть", null).show())
     }
@@ -89,10 +90,10 @@ internal class TextRecallDialogs(
     private fun manageTarget(target: TextRecall.Target) {
         val message = if (target.reviews == 0) target.quote
             else "${target.quote}\n\nПовторений · ${target.reviews}\nС подсказкой · ${target.assistedReviews}\n${dueLabel(target.due)}"
-        track(MaterialAlertDialogBuilder(context).setTitle(target.title).setMessage(message)
+        track(ScrollableDialogBuilder(context).setTitle(target.title).setMessage(message)
             .setPositiveButton("Тренировать фрагмент") { _, _ -> practice(listOf(target), previewFirst = true) }
             .setNeutralButton("Удалить") { _, _ ->
-                track(MaterialAlertDialogBuilder(context).setTitle("Удалить фрагмент и его расписание?")
+                track(ScrollableDialogBuilder(context).setTitle("Удалить фрагмент и его расписание?")
                     .setPositiveButton("Удалить") { _, _ ->
                         safely { recall.remove(target); dashboard() }
                     }.setNegativeButton("Отмена", null).show())
@@ -133,7 +134,7 @@ internal class TextRecallDialogs(
         page.addView(ReadingUi.rule(context), -1, dp(1))
         val body = column().apply { setPadding(dp(20), dp(18), dp(20), dp(28)) }
         val scroll = NestedScrollView(context).apply { addView(StudyLayout.centered(body, 680)) }
-        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        page.addView(scroll.withDragScrollbar(), LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(page)
         dialog.window?.let { window ->
             WindowCompat.setDecorFitsSystemWindows(window, false)

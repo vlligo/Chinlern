@@ -67,7 +67,7 @@ class StrokeOrderActivity : AppCompatActivity() {
         fun failed() {
             if (viewerFailed || isFinishing || isDestroyed) return
             viewerFailed = true
-            root.removeView(web)
+            root.removeView(web.parent as View)
             web.destroy()
             root.addView(TextView(this).apply {
                 text = "Не удалось открыть порядок черт. Закройте экран и попробуйте снова."
@@ -76,7 +76,7 @@ class StrokeOrderActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.chinlern_ink))
             })
         }
-        web = WebView(this).apply {
+        web = ScrollbarWebView(this).apply {
             setBackgroundColor(paper)
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
@@ -106,7 +106,7 @@ class StrokeOrderActivity : AppCompatActivity() {
                 }
             }
         }
-        root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(web.withDragScrollbar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         web.loadUrl(PAGE)
     }
 

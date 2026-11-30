@@ -20,6 +20,7 @@ import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.chinlern.data.ProfileStorage
@@ -116,16 +117,8 @@ class ReaderPinyinUiTest {
             pressBack()
 
             onView(withText(text)).perform(tapRuby("图书馆", long = true))
-            var selected = ""
-            onView(withText(text)).check { view, failure ->
-                if (failure != null) throw failure
-                val passage = view as TextView
-                selected = text.substring(minOf(passage.selectionStart, passage.selectionEnd),
-                    maxOf(passage.selectionStart, passage.selectionEnd))
-                assertTrue(selected.isNotEmpty() && selected in "图书馆")
-            }
-            assertTrue("Android’s copy action is available", floatingAction("Copy"))
-            assertEquals(selected, awaitClipboard(activity))
+            onView(withText("Копировать")).inRoot(isPlatformPopup()).perform(click())
+            assertEquals("图书馆", awaitClipboard(activity))
 
             onView(withText(text)).perform(tapRuby("行", onReading = true))
             waitFor("Чтение в этом месте")
@@ -280,24 +273,5 @@ class ReaderPinyinUiTest {
             android.os.SystemClock.sleep(100)
         }
         return null
-    }
-
-    private fun floatingAction(label: String): Boolean {
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        automation.serviceInfo = automation.serviceInfo.apply {
-            flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        }
-        fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
-            if (node == null) return null
-            if (node.text?.toString() == label || node.contentDescription?.toString() == label) return node
-            for (index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
-            return null
-        }
-        repeat(30) {
-            val node = automation.windows.firstNotNullOfOrNull { find(it.root) }
-            if (node != null) return node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-            android.os.SystemClock.sleep(100)
-        }
-        return false
     }
 }

@@ -141,7 +141,7 @@ Phone: bottom navigation, one question at a time, large touch targets and scroll
 
 ## Development
 
-Current version: **2.2** (version code **5**). See [release notes](RELEASE_NOTES.md).
+Current version is **2.9** (version code **13**). See [release notes](RELEASE_NOTES.md).
 
 Open this folder in Android Studio. The supplied Gradle 9.6 / Android Gradle Plugin 9.4 configuration and API 37 target are preserved. Gradle's existing toolchain configuration requests Java 25; Android Studio's bundled JDK works.
 
@@ -298,7 +298,7 @@ Validation: debug, unsigned release, and instrumentation APK builds pass; all 86
 
 ### Organizing word lists
 
-Open **Слова → Управление наборами и папками** to manage every list, including lists outside your practice selection. The organizer itself is an expandable folder tree. Long-press a list’s six-dot handle and drop it on a folder header (including «Без папки»); a collapsed folder accepts drops too. Check several lists and use «Переместить выбранные» to move them together or create a destination folder. Dragging a checked list moves the checked group. Moving lists preserves vocabulary, progress, visibility and practice selection; lists remain alphabetical within folders. Folder menus let you rename or remove folders; removing a folder keeps its lists. Empty folders disappear automatically. The practice selector uses a native expandable folder tree. Tap a folder to show or hide its lists, then check individual lists. Folder headers show selected/total counts; selected folders open initially. Collapsing a folder preserves selection, Cancel discards changes, and Apply requires at least one selected list. Lists without a folder appear under «Без папки».
+Open **Слова → Управление наборами и папками** to manage every list, including lists outside your practice selection. The organizer shows packs inline under their folders, using the same expandable tree as the practice selector. Several folders can stay open, and collapsing a folder keeps its checkmarks. Long-press a list’s six-dot handle and drop it on a folder header (including «Без папки»); a collapsed folder accepts drops too. Check several lists and use «Переместить выбранные» to move them together or create a destination folder. Dragging a checked list moves the checked group. Moving lists preserves vocabulary, progress, visibility and practice selection; lists remain alphabetical within folders. Folder menus let you rename or remove folders; removing a folder keeps its lists. Empty folders disappear automatically. The practice selector shows lists inline in an expandable folder tree. Tap a folder to show or hide its lists, then check individual lists. Folder headers show selected/total counts; selected folders open initially. Collapsing a folder preserves selection, Cancel discards changes, and Apply requires at least one selected list. Lists without a folder appear under «Без папки».
 
 Hide a list to remove it from practice without losing vocabulary or progress. Enable **Показывать скрытые наборы** in the organizer, open the list’s actions and choose **Показать**, then select it for practice when needed. At least one list must remain visible. Rename or permanently delete a list from its management menu; deletion requires confirmation and removes that list’s vocabulary and progress. Folder assignments and visibility persist locally and travel with full backups and sync. Vocabulary-only exports still contain vocabulary only.
 
@@ -310,7 +310,7 @@ Organizer-tree validation: four focused tests passed on the isolated physical-ph
 
 ### Nested folders
 
-In **Наборы и папки**, open a folder’s three-dot menu and choose **Переместить папку**, then choose its parent (or **В корень**). The entire branch moves together. Both the organizer and practice selector show indented, expandable nested branches; collapsing a parent hides all descendants without changing selections. Folder counts include descendants. Up to eight levels are supported.
+In **Наборы и папки**, open a folder’s three-dot menu and choose **Переместить папку**, then choose its parent (or **В корень**). The entire branch moves together. Both dialogs show indented nested branches. In either dialog, tap the folder row to expand or collapse its packs and subfolders. Collapsing a parent hides its descendants and keeps their selections. Folder counts include descendants. Up to eight levels are supported.
 
 Renaming a folder updates all descendant paths. Removing a folder promotes its lists and subfolders to its parent; it does not delete vocabulary or progress. Moves into the same folder or its descendants are rejected, as are destination-name collisions and excessive depth, before any changes are saved. Paths are stored with packs and included in full backups and sync. The destination picker displays complete folder paths to distinguish identically named subfolders.
 
@@ -422,7 +422,9 @@ Version 2.8 moves each guest/account profile to SQLite automatically. Library an
 
 ## Short text reader
 
-Open **Слова → Мои тексты → Добавить текст**, enter a title and paste a short Chinese passage. Select a word and choose **Найти слово** to inspect your local vocabulary. **Сохранить контекст** keeps its sentence linked to the selected card; **Добавить новое слово из текста** prefills the normal card editor.
+Open **Слова → Мои тексты → Добавить текст**, enter a title and paste a short Chinese passage. Touch and hold a word for **Выделить**, **Копировать**, or **Подробнее**. Use **Подробнее** to inspect your local vocabulary or **Выделить** to adjust the fragment before copying, looking it up, or learning it. **Сохранить контекст** keeps its sentence linked to the selected card; **Добавить новое слово из текста** prefills the normal card editor.
+
+Under **Мои тексты → Импорт текста с переводом**, copy **Правила для модели**, send them to a model with the Chinese original, then paste and preview the JSON response before saving. Tap a sentence to display its supplied translation above the text. In texts without sentence translations, a quick tap opens word lookup.
 
 Choose **Учить текст** on a text card to preview and recall each sentence in order. Long sentences are split into fragments. Rate what you remembered after revealing the answer. Reopening the mode resumes at the first unrated fragment in that version. Rated fragments also appear under **Повторение текстов** and share the same review schedule.
 

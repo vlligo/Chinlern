@@ -35,12 +35,12 @@ internal object WordCardUi {
         ViewCompat.setAccessibilityHeading(this, true)
     }
 
-    fun titleRow(title: View, pronunciation: View) = LinearLayout(title.context).apply {
+    fun titleRow(title: View, action: View, actionGravity: Int = Gravity.TOP) = LinearLayout(title.context).apply {
         gravity = Gravity.CENTER_VERTICAL
         addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         val target = context.dp(48)
-        addView(pronunciation, LinearLayout.LayoutParams(target, target).apply {
-            gravity = Gravity.TOP
+        addView(action, LinearLayout.LayoutParams(target, target).apply {
+            gravity = actionGravity
             marginStart = context.dp(4)
         })
     }

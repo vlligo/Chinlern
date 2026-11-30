@@ -141,7 +141,7 @@ Phone: bottom navigation, one question at a time, large touch targets and scroll
 
 ## Development
 
-Current version is **2.9** (version code **13**). See [release notes](RELEASE_NOTES.md).
+Current version is **2.9.1** (version code **14**). See [release notes](RELEASE_NOTES.md).
 
 Open this folder in Android Studio. The supplied Gradle 9.6 / Android Gradle Plugin 9.4 configuration and API 37 target are preserved. Gradle's existing toolchain configuration requests Java 25; Android Studio's bundled JDK works.
 

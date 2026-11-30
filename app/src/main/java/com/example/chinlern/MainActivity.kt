@@ -673,10 +673,10 @@ class MainActivity : AppCompatActivity() {
         val savedPosition = listScrollPositions[route]
         val sectionScroll = pageScroll
         val backdrop = searchBar?.let { FloatingBarBackdrop(list, atTop = true) }
-        val listWithScrollbar = (backdrop ?: list).withDragScrollbar(
-            target = list,
-            bottomInset = { sectionScroll.paddingBottom },
-            topInset = { if (searchBar == null) 0 else list.paddingTop }
+        val listWithScrollbar = if (backdrop == null) list.withDragScrollbar(bottomInset = { sectionScroll.paddingBottom })
+        else backdrop.withDragScrollbar(
+            target = list, bottomInset = { sectionScroll.paddingBottom },
+            topInset = { list.paddingTop }, touchWidthDp = 36
         )
         val listContent = if (searchBar == null || backdrop == null) listWithScrollbar else object : FrameLayout(this) {
             private var restorePosition = true

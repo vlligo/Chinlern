@@ -26,11 +26,14 @@ import androidx.core.widget.doAfterTextChanged
 import com.example.chinlern.WordCardUi.dp
 import kotlin.math.roundToInt
 
+private const val DEFAULT_SCROLLBAR_TOUCH_WIDTH_DP = 18
+
 internal fun View.withDragScrollbar(
     target: View = this,
     bottomInset: () -> Int = { 0 },
-    topInset: () -> Int = { 0 }
-): View = DragScrollbar(this, target, bottomInset, topInset)
+    topInset: () -> Int = { 0 },
+    touchWidthDp: Int = DEFAULT_SCROLLBAR_TOUCH_WIDTH_DP
+): View = DragScrollbar(this, target, bottomInset, topInset, touchWidthDp)
 
 internal class ScrollbarListView(context: Context) : ListView(context) {
     private var seekPosted = false
@@ -81,13 +84,14 @@ private class DragScrollbar(
     content: View,
     private val target: View,
     private val bottomInset: () -> Int,
-    private val topInset: () -> Int
+    private val topInset: () -> Int,
+    touchWidthDp: Int
 ) : FrameLayout(content.context) {
     private val thumb = Thumb()
     private val scrollObserver = ViewTreeObserver.OnScrollChangedListener(::refresh)
     private val layoutObserver = ViewTreeObserver.OnGlobalLayoutListener(::refresh)
     private val targetBounds = Rect()
-    private val railWidth = context.dp(18)
+    private val railWidth = context.dp(touchWidthDp)
     private val gap = context.dp(4)
     private val minimumThumb = context.dp(48)
     private var range = 0f
@@ -238,6 +242,7 @@ private class DragScrollbar(
         private val mutedInk = context.getColor(R.color.chinlern_muted)
         private val barHalf = context.dp(3).toFloat()
         private val trackHalf = context.dp(1).toFloat()
+        private val railCenterInset = context.dp(DEFAULT_SCROLLBAR_TOUCH_WIDTH_DP) / 2f
         private var trackTop = 0f
         private var trackBottom = 0f
         private var thumbHeight = 0f
@@ -271,7 +276,7 @@ private class DragScrollbar(
         private val thumbTop get() = trackTop + progress * travel
 
         override fun onDraw(canvas: Canvas) {
-            val center = width / 2f
+            val center = width - railCenterInset
             paint.color = mutedInk
             paint.alpha = 28
             canvas.drawRoundRect(center - trackHalf, trackTop, center + trackHalf, trackBottom, trackHalf, trackHalf, paint)

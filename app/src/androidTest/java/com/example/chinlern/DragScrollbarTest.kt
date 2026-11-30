@@ -15,11 +15,15 @@ import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.widget.NestedScrollView
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.chinlern.WordCardUi.dp
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.hamcrest.Matchers.allOf
 
 class DragScrollbarTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -61,10 +65,8 @@ class DragScrollbarTest {
         fail("The expected scrollbar layout or scroll position did not arrive")
     }
 
-    @Test fun tabletWordsScrollbarDragsTheVocabularyList() {
+    @Test fun wordsScrollbarDragsTheVocabularyList() {
         val context = instrumentation.targetContext
-        val configuration = context.resources.configuration
-        assumeTrue(configuration.screenWidthDp >= 820 && configuration.fontScale <= 1.3f)
         com.example.chinlern.data.ProfileStorage.open(context, "chinlearn_v1").edit().clear().commit()
         StudyStore(context).apply {
             val seed = words.first()
@@ -72,10 +74,11 @@ class DragScrollbarTest {
                 seed.copy(id = "scroll-$index", hanzi = "水$index", meanings = listOf("слово $index"))
             }
             onboardingDone = true
-            route = "words"
+            route = "learn"
             save()
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            onView(allOf(withText("Слова"), isDisplayed())).perform(click())
             lateinit var list: ListView
             lateinit var page: View
             scenario.onActivity { activity ->
@@ -83,9 +86,17 @@ class DragScrollbarTest {
                     .get(activity) as View
                 list = MainActivity::class.java.getDeclaredField("sectionList").apply { isAccessible = true }
                     .get(activity) as ListView
-                assertEquals("Words must use two columns on this tablet", 22, list.count)
+                val width = activity.resources.configuration.screenWidthDp
+                when {
+                    width < 600 -> assertEquals("Words must use one column on a phone", 43, list.count)
+                    width >= 820 && activity.resources.configuration.fontScale <= 1.3f ->
+                        assertEquals("Words must use two columns on a wide tablet", 22, list.count)
+                }
             }
-            await(scenario) { handle(page) != null && list.firstVisiblePosition == 0 }
+            await(scenario) {
+                val pager = page.parent as SectionSwipeLayout
+                pager.scrollX == pager.width * pager.currentItem && handle(page) != null && list.firstVisiblePosition == 0
+            }
             var x = 0f
             var top = 0f
             var bottom = 0f
@@ -93,24 +104,36 @@ class DragScrollbarTest {
                 val rail = checkNotNull(handle(page))
                 val coordinates = IntArray(2)
                 rail.getLocationOnScreen(coordinates)
-                x = coordinates[0] + rail.width / 2f
+                x = coordinates[0] + rail.width - rail.context.dp(24).toFloat()
                 top = (coordinates[1] + list.paddingTop + rail.context.dp(14)).toFloat()
-                bottom = coordinates[1] + rail.height - rail.context.dp(8).toFloat()
+                val dockClearance = list.paddingBottom - rail.context.dp(24)
+                bottom = coordinates[1] + rail.height - dockClearance - rail.context.dp(8).toFloat()
             }
-            dragOnScreen(x, top, bottom) {
-                scenario.onActivity {
-                    assertTrue("The Words thumb must capture the drag", checkNotNull(handle(page)).isPressed)
-                }
-            }
+            dragOnScreen(
+                x, top, bottom, inward = context.dp(30).toFloat(),
+                afterDown = {
+                    scenario.onActivity {
+                        assertTrue("The Words thumb must capture the drag", checkNotNull(handle(page)).isPressed)
+                    }
+                },
+                beforeRelease = { await(scenario) { list.firstVisiblePosition > 0 } }
+            )
             await(scenario) { list.lastVisiblePosition == list.count - 1 && !list.canScrollList(1) }
-            dragOnScreen(x, bottom, top - context.dp(24))
+            dragOnScreen(x + context.dp(15), bottom, top - context.dp(24), inward = context.dp(30).toFloat())
             await(scenario) { list.firstVisiblePosition == 0 && !list.canScrollList(-1) }
         }
     }
 
-    private fun dragOnScreen(x: Float, top: Float, bottom: Float, afterDown: () -> Unit = {}) {
+    private fun dragOnScreen(
+        x: Float,
+        startY: Float,
+        endY: Float,
+        inward: Float = 0f,
+        afterDown: () -> Unit = {},
+        beforeRelease: () -> Unit = {}
+    ) {
         val time = SystemClock.uptimeMillis()
-        fun send(action: Int, y: Float) {
+        fun send(action: Int, y: Float, x: Float) {
             val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, x, y, 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             try {
@@ -119,10 +142,12 @@ class DragScrollbarTest {
                 event.recycle()
             }
         }
-        send(MotionEvent.ACTION_DOWN, top)
+        send(MotionEvent.ACTION_DOWN, startY, x)
         afterDown()
-        for (step in 1..8) send(MotionEvent.ACTION_MOVE, top + (bottom - top) * step / 8)
-        send(MotionEvent.ACTION_UP, bottom)
+        if (inward != 0f) send(MotionEvent.ACTION_MOVE, startY, x - inward)
+        for (step in 1..8) send(MotionEvent.ACTION_MOVE, startY + (endY - startY) * step / 8, x - inward)
+        beforeRelease()
+        send(MotionEvent.ACTION_UP, endY, x - inward)
     }
 
     @Test fun scrollViewDragReachesBothEndsAndHidesWhenContentFits() {

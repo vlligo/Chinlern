@@ -15,6 +15,7 @@ import android.icu.text.BreakIterator
 import android.os.Handler
 import android.os.Looper
 import android.text.Layout
+import android.text.Selection
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -42,7 +43,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.doOnNextLayout
+import androidx.core.view.doOnPreDraw
 import androidx.core.widget.NestedScrollView
 import com.example.chinlern.R
 import com.example.chinlern.StudyLayout
@@ -71,7 +72,12 @@ internal class ReaderScreen(
     private val worker = Executors.newSingleThreadExecutor()
     private val dialog = Dialog(context, R.style.Theme_Chinlern)
     private val passage = PassageView(context)
-    private val scroll = ScrollView(context)
+    private var suppressCursorScroll = false
+    private val scroll = object : ScrollView(context) {
+        // TextView requests cursor visibility during pre-draw, which can move the reflow anchor.
+        override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean =
+            !suppressCursorScroll && super.requestChildRectangleOnScreen(child, rectangle, immediate)
+    }
     private val passageFrame = FrameLayout(context)
     private val wordAnchor = View(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
     private var wordMenu: PopupMenu? = null
@@ -122,7 +128,9 @@ internal class ReaderScreen(
     }
     private var rubyWidth = 0
     private var preservedOffset: Int? = null
+    private var pendingBaseline: Int? = null
     private var restoringOffset = false
+    private val passageBounds = Rect()
     private var wordRequest = 0
     private var pendingTap: Int? = null
     private var returnToLibrary = true
@@ -619,7 +627,17 @@ internal class ReaderScreen(
         val words = annotations ?: suppliedAnnotations
         val availableWidth = passage.width - passage.totalPaddingLeft - passage.totalPaddingRight
         if (inlinePinyin && (words.isEmpty() || availableWidth <= 0)) return
-        val anchor = offset()
+        val layout = passage.layout
+        val viewportTop = if (layout == null) 0 else scroll.scrollY - passageTextTop()
+        val firstLine = layout?.getLineForVertical(viewportTop)
+        val anchor = if (restoringOffset || layout == null || firstLine == null) offset() else {
+            preservedOffset?.takeIf { layout.getLineForOffset(it) == firstLine }
+                ?: layout.getLineStart(firstLine)
+        }
+        val baseline = if (restoringOffset) pendingBaseline else if (scroll.scrollY > 0) {
+            firstLine?.let { layout.getLineBaseline(it) - viewportTop }
+        } else null
+        restoreAfterLayout(anchor, baseline)
         if (inlinePinyin) {
             val readingSize = sp(style.size / 2f)
             rubyWidth = availableWidth
@@ -634,23 +652,37 @@ internal class ReaderScreen(
             rubyWidth = 0
             passage.text = document.text
         }
-        restoreAfterLayout(anchor)
+        // TextView otherwise resets its cursor to the start when replacing its text.
+        Selection.setSelection(passage.text as Spannable, anchor)
     }
 
-    private fun restoreAfterLayout(anchor: Int) {
+    private fun restoreAfterLayout(anchor: Int, baseline: Int? = null) {
         preservedOffset = anchor
+        pendingBaseline = baseline
         if (restoringOffset) return
         restoringOffset = true
-        scroll.doOnNextLayout { placeAnchor() }
+        suppressCursorScroll = true
+        scroll.doOnPreDraw {
+            placeAnchor()
+            scroll.post { if (!restoringOffset) suppressCursorScroll = false }
+        }
     }
 
     private fun placeAnchor() {
         restoringOffset = true
         val target = preservedOffset ?: 0
         val layout = passage.layout
-        val y = if (target == 0 || layout == null) 0
-            else passageFrame.top + passage.totalPaddingTop + layout.getLineTop(layout.getLineForOffset(target))
+        val baseline = pendingBaseline
+        val y = if (layout == null || (target == 0 && baseline == null)) 0 else {
+            val line = layout.getLineForOffset(target)
+            val top = layout.getLineTop(line)
+            val relativeTop = if (baseline == null) top else {
+                (layout.getLineBaseline(line) - baseline).coerceIn(top, layout.getLineBottom(line) - 1)
+            }
+            passageTextTop() + relativeTop
+        }
         scroll.scrollTo(0, y)
+        pendingBaseline = null
         restoringOffset = false
         positionChanged()
     }
@@ -681,8 +713,14 @@ internal class ReaderScreen(
         }
     }
 
+    private fun passageTextTop(): Int {
+        passage.getDrawingRect(passageBounds)
+        scroll.offsetDescendantRectToMyCoords(passage, passageBounds)
+        return passageBounds.top + passage.totalPaddingTop
+    }
+
     fun offset(): Int = preservedOffset ?: passage.layout?.let { layout ->
-        val top = (scroll.scrollY - passageFrame.top - passage.totalPaddingTop).coerceAtLeast(0)
+        val top = scroll.scrollY - passageTextTop()
         layout.getLineStart(layout.getLineForVertical(top))
     } ?: 0
 

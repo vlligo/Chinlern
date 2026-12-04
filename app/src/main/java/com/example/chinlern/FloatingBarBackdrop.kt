@@ -27,6 +27,13 @@ internal class FloatingBarBackdrop(content: View, private val atTop: Boolean) : 
             updateEffect()
         }
 
+    var blurEnabled = true
+        set(value) {
+            if (field == value) return
+            field = value
+            updateEffect()
+        }
+
     init {
         // An opaque surface lets the blurred pixels replace the sharp ones at the edge.
         setBackgroundColor(context.getColor(R.color.chinlern_paper))
@@ -45,18 +52,21 @@ internal class FloatingBarBackdrop(content: View, private val atTop: Boolean) : 
 
     private fun updateEffect() {
         val depth = minOf(fadeDepth, height).toFloat()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isHardwareAccelerated) {
-            setRenderEffect(if (depth > 0f) edgeBlur(depth) else null)
-            fallback.shader = null
-        } else {
-            fallback.shader = if (depth > 0f) edgeGradient(depth, DIM_ALPHA) else null
+        val blur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            blurEnabled && depth > 0f && isHardwareAccelerated
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setRenderEffect(if (blur) edgeBlur(depth) else null)
         }
+        fallback.shader = if (depth > 0f && !blur) edgeGradient(depth, DIM_ALPHA) else null
         invalidate()
     }
 
     override fun onDrawForeground(canvas: Canvas) {
         super.onDrawForeground(canvas)
-        if (fallback.shader != null) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fallback)
+        if (fallback.shader == null) return
+        val depth = minOf(fadeDepth, height).toFloat()
+        val top = if (atTop) 0f else height - depth
+        canvas.drawRect(0f, top, width.toFloat(), top + depth, fallback)
     }
 
     private fun edgeGradient(depth: Float, alpha: Int): LinearGradient {

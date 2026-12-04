@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ListView
@@ -42,7 +43,11 @@ class SectionSwipeTest {
         StudyStore(context).apply { onboardingDone = true; route = "learn"; save() }
     }
 
-    private fun drag(view: View, dx: Float, dy: Float = 0f, cancel: Boolean = false, x: Float = view.width / 2f, y: Float = view.height / 2f) {
+    private fun drag(
+        view: View, dx: Float, dy: Float = 0f, cancel: Boolean = false,
+        x: Float = view.width / 2f, y: Float = view.height / 2f,
+        beforeRelease: () -> Unit = {}
+    ) {
         val started = SystemClock.uptimeMillis()
         fun send(action: Int, fraction: Float) {
             MotionEvent.obtain(started, started + (fraction * 640).toLong(), action,
@@ -50,6 +55,7 @@ class SectionSwipeTest {
         }
         send(MotionEvent.ACTION_DOWN, 0f)
         for (step in 1..8) send(MotionEvent.ACTION_MOVE, step / 8f)
+        beforeRelease()
         send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, 1f)
     }
 
@@ -252,9 +258,9 @@ class SectionSwipeTest {
                 android.util.Log.i("OverviewPerformance", "Difficult-card views attached on open: $visibleCards")
                 assertTrue("Offscreen difficult cards should not be attached", visibleCards < 20)
                 list(activity).apply {
-                    assertTrue(footerViewsCount > 0)
+                    assertTrue(count > headerViewsCount)
                     requestFocusFromTouch()
-                    setSelectionFromTop(count - footerViewsCount - 1, 0)
+                    setSelectionFromTop(count - 1, 0)
                 }
             }
             awaitSettled(scenario)
@@ -262,7 +268,6 @@ class SectionSwipeTest {
             scenario.onActivity {
                 val list = list(it)
                 assertTrue(views(list).filterIsInstance<TextView>().any { label -> label.text.startsWith("水99  ·  ") })
-                assertTrue(views(list).filterIsInstance<TextView>().any { label -> label.text.startsWith("Исключено неоднозначных направлений") })
                 firstRow = list.firstVisiblePosition
                 assertTrue(firstRow > 0)
                 navigate(it, "settings")
@@ -277,10 +282,14 @@ class SectionSwipeTest {
     @Test fun libraryEditRefreshesProgressAfterAnImmediateSwipe() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var settings: View
+            lateinit var statsHeading: TextView
+            val refreshed = CountDownLatch(1)
             scenario.onActivity { navigate(it, "settings") }
             awaitSettled(scenario)
             scenario.onActivity {
                 settings = activePage(it)
+                host(it).setCurrentItem(2, false)
+                statsHeading = views(activePage(it)).filterIsInstance<TextView>().first { label -> label.text == "Прогресс" }
                 navigate(it, "words")
             }
             awaitSettled(scenario)
@@ -293,12 +302,26 @@ class SectionSwipeTest {
             scenario.onActivity { activity ->
                 views(activePage(activity)).filterIsInstance<CheckBox>()
                     .first { it.contentDescription == "Умею писать: 水 · Мои слова" }.performClick()
-                drag(host(activity), -host(activity).width * 0.65f)
+                val page = host(activity)
+                drag(page, -page.width * 0.65f) {
+                    assertTrue(page.scrollX > page.width)
+                    assertTrue("The cached Progress page must stay attached during the drag", statsHeading.isAttachedToWindow)
+                    assertTrue(views(activity.window.decorView).filterIsInstance<FloatingBarBackdrop>().none { it.blurEnabled })
+                }
+                page.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                    override fun onGlobalLayout() {
+                        if (statsHeading.isAttachedToWindow) return
+                        page.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                        refreshed.countDown()
+                    }
+                })
             }
             awaitSettled(scenario)
+            assertTrue("Progress must refresh once the cached page finishes sliding", refreshed.await(5, TimeUnit.SECONDS))
             scenario.onActivity { activity ->
                 assertRoute(activity, "stats")
-                assertTrue(views(activePage(activity)).filterIsInstance<TextView>().any { it.text.startsWith("Написание: 1 /") })
+                assertTrue(views(activePage(activity)).filterIsInstance<TextView>().any { "Навыков закреплено: 1 из" in it.text })
+                assertTrue(views(activity.window.decorView).filterIsInstance<FloatingBarBackdrop>().all { it.blurEnabled })
                 navigate(activity, "settings")
             }
             awaitSettled(scenario)

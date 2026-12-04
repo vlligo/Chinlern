@@ -101,6 +101,8 @@ class MainActivity : AppCompatActivity() {
         val content: LinearLayout, val list: ListView?, val syncLabel: TextView?, val ready: Boolean = true
     )
     private var bottomNavigation: BottomNavigationView? = null
+    private var libraryBackdrop: FloatingBarBackdrop? = null
+    private var sectionStudyWordCount = 0
     private var sectionList: ListView? = null
     private val listScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
     private var sectionScrollState = ViewPager.SCROLL_STATE_IDLE
@@ -481,6 +483,7 @@ class MainActivity : AppCompatActivity() {
         val position = navigationRoutes.indexOf(route)
         val adjacent = kotlin.math.abs(pageHost.currentItem - position) == 1
         val motion = adjacent && (android.os.Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled())
+        if (sectionScrollState == ViewPager.SCROLL_STATE_IDLE) prepareSection(route)
         pageHost.setCurrentItem(position, motion)
     }
 
@@ -549,12 +552,25 @@ class MainActivity : AppCompatActivity() {
         pageHost.postDelayed(sectionWork, delay)
     }
 
+    private fun sectionNeedsPreparation(route: String) = sectionPages[route]?.ready == false || route in staleSections
+
     private fun runSectionWork() {
         val host = pageHost
         if (!host.isAttachedToWindow || !host.hasWindowFocus() || isDestroyed || store.route !in navigationRoutes) return
-        val quietFor = SystemClock.uptimeMillis() - host.lastMotionAt
         if (host.touchInProgress || sectionScrollState != ViewPager.SCROLL_STATE_IDLE ||
-            backMotion.inProgress || quietFor < sectionQuietDelay) {
+            backMotion.inProgress) {
+            scheduleSectionWork()
+            return
+        }
+        val activeRoute = store.route
+        if (sectionNeedsPreparation(activeRoute)) {
+            // A swipe may expose an unbuilt shell or a cached page awaiting a refresh.
+            prepareSection(activeRoute)
+            scheduleSectionWork()
+            return
+        }
+        val quietFor = SystemClock.uptimeMillis() - host.lastMotionAt
+        if (quietFor < sectionQuietDelay) {
             scheduleSectionWork()
             return
         }
@@ -564,7 +580,7 @@ class MainActivity : AppCompatActivity() {
             store.saveScreen()
         } else {
             val route = navigationRoutes.withIndex()
-                .filter { (_, route) -> sectionPages[route]?.ready == false || route in staleSections }
+                .filter { (_, route) -> sectionNeedsPreparation(route) }
                 .minByOrNull { (position, _) -> kotlin.math.abs(position - host.currentItem) }?.value ?: return
             prepareSection(route)
         }
@@ -578,7 +594,7 @@ class MainActivity : AppCompatActivity() {
         addView(scroll.withDragScrollbar(bottomInset = { scroll.paddingBottom }), FrameLayout.LayoutParams(-1, -1))
     }
 
-    private fun installSectionPager() {
+    private fun installSectionPager(navigationBackdrop: FloatingBarBackdrop?) {
         val initialRoute = store.route
         sectionScrollState = ViewPager.SCROLL_STATE_IDLE
         sectionSavePending = false
@@ -603,19 +619,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
         pageHost.setCurrentItem(navigationRoutes.indexOf(initialRoute).coerceAtLeast(0), false)
-        pageHost.preparePageForDrag = { position -> navigationRoutes.getOrNull(position)?.let(::prepareSection) }
         pageHost.addOnPageChangeListener(object : ViewPager.SimpleOnPageChangeListener() {
             override fun onPageScrollStateChanged(state: Int) {
                 sectionScrollState = state
-                if (state == ViewPager.SCROLL_STATE_IDLE) scheduleSectionWork()
+                val idle = state == ViewPager.SCROLL_STATE_IDLE
+                // RenderEffect filters the whole layer, even though only its edge is visible.
+                navigationBackdrop?.blurEnabled = idle
+                libraryBackdrop?.blurEnabled = idle
+                if (idle) scheduleSectionWork(if (sectionNeedsPreparation(store.route)) 0 else sectionQuietDelay)
             }
 
             override fun onPageSelected(position: Int) {
                 if (initialRoute == "quiz") return
                 val route = navigationRoutes[position]
                 if (store.route == route) return
-                rememberSectionScroll(store.route)
-                prepareSection(route)
+                if (sectionPages[store.route]?.ready == true) rememberSectionScroll(store.route)
+                if (sectionScrollState == ViewPager.SCROLL_STATE_IDLE) prepareSection(route)
                 sectionPages[route]?.let(::useSection)
                 store.route = route
                 backMotion.reset()
@@ -633,7 +652,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 selectionLabel?.let { label ->
-                    val count = if (route == "settings") store.selected.size else store.selectedStudyWords.size
+                    val count = if (route == "settings") store.selected.size else sectionStudyWordCount
                     val text = "$count слов"
                     if (label.text != text) label.text = text
                 }
@@ -673,6 +692,7 @@ class MainActivity : AppCompatActivity() {
         val savedPosition = listScrollPositions[route]
         val sectionScroll = pageScroll
         val backdrop = searchBar?.let { FloatingBarBackdrop(list, atTop = true) }
+        if (route == "words") libraryBackdrop = backdrop
         val listWithScrollbar = if (backdrop == null) list.withDragScrollbar(bottomInset = { sectionScroll.paddingBottom })
         else backdrop.withDragScrollbar(
             target = list, bottomInset = { sectionScroll.paddingBottom },
@@ -739,6 +759,7 @@ class MainActivity : AppCompatActivity() {
         }
         cancelLibrarySearch?.invoke()
         cancelLibrarySearch = null
+        libraryBackdrop = null
         val config = resources.configuration
         val windowWidth = config.screenWidthDp
         tablet = if (store.route == "quiz") StudyLayout.expanded(windowWidth, config.screenHeightDp, config.smallestScreenWidthDp)
@@ -761,7 +782,8 @@ class MainActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
         val brand = label("Chinlearn", 20f, ink, true)
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
-        selectionLabel = label("${when (store.route) { "quiz" -> store.studyWords.size; "settings" -> store.selected.size; else -> store.selectedStudyWords.size }} слов", 13f, jade)
+        if (store.route != "quiz") sectionStudyWordCount = store.selectedStudyWords.size
+        selectionLabel = label("${when (store.route) { "quiz" -> store.studyWords.size; "settings" -> store.selected.size; else -> sectionStudyWordCount }} слов", 13f, jade)
         header.addView(selectionLabel)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -906,7 +928,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
         ViewCompat.getRootWindowInsets(window.decorView)?.let { ViewCompat.dispatchApplyWindowInsets(root, it) }
         renderDestination()
-        installSectionPager()
+        installSectionPager(navigationBackdrop)
         scheduleListeningAudio()
         ViewCompat.requestApplyInsets(root)
     }
@@ -2247,7 +2269,8 @@ class MainActivity : AppCompatActivity() {
                         LibraryWordCard(onSelectionChanged = { checked ->
                             selectedCount += if (checked) 1 else -1
                             selectedLabel.text = selectionText()
-                            selectionLabel?.text = "${store.selectedStudyWords.size} слов"
+                            sectionStudyWordCount = store.selectedStudyWords.size
+                            selectionLabel?.text = "$sectionStudyWordCount слов"
                         }, onKnowledgeChanged = { word, category, checked ->
                             val identity = owner.progressIdentity(word)
                             savedEntries.values.filter { owner.progressIdentity(it.word) == identity }.forEach { entry ->

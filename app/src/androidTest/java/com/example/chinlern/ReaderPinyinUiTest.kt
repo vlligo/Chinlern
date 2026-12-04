@@ -141,7 +141,7 @@ class ReaderPinyinUiTest {
         val store = prepare()
         val text = "图书馆與銀行。Cafe\u0301🙂。\n".repeat(1250)
         assertEquals(20000, text.length)
-        val document = store.textLibrary.save("Long pinyin fixture", text)
+        val document = store.textLibrary.save("Long pinyin fixture", text, source = "Fixture source")
         val target = text.indexOf("图书馆", text.length / 2)
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
             open(document.title)
@@ -150,17 +150,26 @@ class ReaderPinyinUiTest {
                 override fun getDescription() = "scroll to a known original-text anchor"
                 override fun perform(controller: UiController, view: View) {
                     val passage = view as TextView
+                    assertTrue(passage.requestFocus())
+                    controller.loopMainThreadUntilIdle()
                     val layout = passage.layout
                     val scroll = passage.readerScroll()
-                    scroll.scrollTo(0, passage.readerTextTop(scroll) + layout.getLineTop(layout.getLineForOffset(target)))
+                    scroll.scrollTo(0, passage.readerTextTop(scroll) + layout.getLineTop(layout.getLineForOffset(target)) + 5)
                     controller.loopMainThreadUntilIdle()
                 }
             })
             val originalAnchor = visibleLine(text).first
+            val originalBaseline = visibleBaseline(text)
             assertTrue(originalAnchor > text.length / 3)
             onView(withText("Пиньинь")).perform(click())
             awaitRuby(text, "túshūguǎn")
             assertTrue("the first visible line contains the original anchor", originalAnchor in visibleLine(text))
+            assertEquals(originalBaseline, visibleBaseline(text))
+            onView(withText("Пиньинь")).perform(click())
+            assertEquals(originalAnchor, visibleLine(text).first)
+            assertEquals(originalBaseline, visibleBaseline(text))
+            onView(withText("Пиньинь")).perform(click())
+            awaitRuby(text, "túshūguǎn")
             rotate(activity, ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
             awaitRuby(text, "túshūguǎn")
             assertTrue("rotation restores the original anchor", originalAnchor in visibleLine(text))
@@ -201,6 +210,19 @@ class ReaderPinyinUiTest {
             val layout = reading.layout
             val line = layout.getLineForVertical(scroll.scrollY - reading.readerTextTop(scroll))
             result = layout.getLineStart(line) until layout.getLineEnd(line)
+        }
+        return result
+    }
+
+    private fun visibleBaseline(text: String): Int {
+        var result = 0
+        onView(withText(text)).check { view, failure ->
+            if (failure != null) throw failure
+            val passage = view as TextView
+            val scroll = passage.readerScroll()
+            val layout = passage.layout
+            val top = scroll.scrollY - passage.readerTextTop(scroll)
+            result = layout.getLineBaseline(layout.getLineForVertical(top)) - top
         }
         return result
     }

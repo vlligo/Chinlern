@@ -24,7 +24,6 @@
     el('slow').setAttribute('aria-pressed', String(slow));
     el('show-guides').disabled = !ready;
     el('show-guides').setAttribute('aria-pressed', String(showGuides));
-    el('guide-hint').hidden = !ready || !showGuides;
   }
   function remember() {
     history.replaceState(null, '', '#i=' + selected + '&slow=' + (slow ? '1' : '0') + '&guides=' + (showGuides ? '1' : '0'));

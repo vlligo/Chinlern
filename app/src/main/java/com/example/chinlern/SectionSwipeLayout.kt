@@ -14,7 +14,6 @@ import androidx.viewpager.widget.ViewPager
 /** A native pager keeps both live pages laid out throughout dragging and settling. */
 internal class SectionSwipeLayout(context: Context) : ViewPager(context) {
     var pagingEnabled = true
-    var preparePageForDrag: ((Int) -> Unit)? = null
     var touchInProgress = false
         private set
     var lastMotionAt = 0L
@@ -24,7 +23,6 @@ internal class SectionSwipeLayout(context: Context) : ViewPager(context) {
     }
     private var blocked = false
     private var captured = false
-    private var preparedPosition = -1
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -52,36 +50,17 @@ internal class SectionSwipeLayout(context: Context) : ViewPager(context) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             blocked = !pagingEnabled || horizontalControlAt(this, event.x, event.y)
             captured = false
-            preparedPosition = -1
         }
         // Leave held touches to text selection and library drag-and-drop.
         if (!captured && event.actionMasked == MotionEvent.ACTION_MOVE &&
             event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()) blocked = true
         if (blocked || !pagingEnabled) return false
-        return super.onInterceptTouchEvent(event).also {
-            if (it) {
-                captured = true
-                prepareDraggedPage(event)
-            }
-        }
+        return super.onInterceptTouchEvent(event).also { if (it) captured = true }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (blocked || !pagingEnabled) return false
-        val handled = super.onTouchEvent(event)
-        if (handled) prepareDraggedPage(event)
-        return handled
-    }
-
-    private fun prepareDraggedPage(event: MotionEvent) {
-        if (event.actionMasked != MotionEvent.ACTION_MOVE || width == 0) return
-        // Use the pager's actual displacement after touch slop and child interception.
-        val offset = scrollX - currentItem * width
-        if (offset == 0) return
-        val position = currentItem + if (offset > 0) 1 else -1
-        if (position == preparedPosition) return
-        preparedPosition = position
-        preparePageForDrag?.invoke(position)
+        return super.onTouchEvent(event)
     }
 
     private fun horizontalControlAt(view: View, x: Float, y: Float): Boolean {

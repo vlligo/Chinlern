@@ -49,23 +49,23 @@ button:disabled { opacity: .45; cursor: default; }
 .guide-arrow { fill: var(--burgundy); stroke: var(--surface); stroke-width: 1; stroke-linejoin: round; }
 .guide-number circle { fill: var(--surface); stroke: var(--burgundy); stroke-width: 1.5; }
 .guide-number text { fill: var(--burgundy); font: 700 12px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; }
-.guide-controls { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 12px; }
-#show-guides { font-size: 14px; min-height: 48px; padding: 8px 12px; }
-#show-guides[aria-pressed=true], #slow[aria-pressed=true] {
+#slow { font-size: 14px; padding-inline: 6px; }
+#slow[aria-pressed=true] {
   border-color: var(--jade); background: var(--jade); color: white;
 }
-#guide-hint { font-size: 12px; color: #696d63; margin: 0; max-width: 230px; }
 #unavailable { position: absolute; bottom: 8px; left: 16px; right: 16px; text-align: center; font-size: 15px; color: #696d63; margin: 0; }
 #status { min-height: 24px; text-align: center; color: var(--ink); margin: 12px 0; }
-.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; row-gap: 8px; }
 .playback-controls { display: flex; }
 .controls .icon {
   display: grid; place-items: center; background: transparent; border: 0;
   padding: 0; width: 48px; font-size: 24px;
 }
 .controls .icon svg { width: 24px; height: 24px; fill: currentColor; }
+#show-guides[aria-pressed=true] { color: var(--burgundy); }
+#show-guides[aria-pressed=true] .guide-icon-lines { stroke-width: 3; }
 .icon.primary { color: var(--burgundy); }
-.icon:active:not(:disabled) { opacity: .65; }
+.controls .icon:active:not(:disabled) { color: #696d63; }
 details { color: #696d63; font-size: 14px; }
 summary { cursor: pointer; padding: 12px 0; min-height: 48px; }
 pre { font: 12px/1.5 monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; padding: 12px; border-radius: 12px; }
@@ -91,6 +91,7 @@ h2 { font-size: 16px; }
 @media (max-width: 340px) {
   main { padding: 12px; }
   .card { padding: 12px; }
+  .controls { margin-inline: -6px; }
 }
 @media (max-width: 719px) {
   header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; column-gap: 12px; }

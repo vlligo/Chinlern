@@ -37,9 +37,7 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          script: >-
-            ./gradlew :app:connectedDebugAndroidTest
-            '-Pandroid.testInstrumentationRunnerArguments.class=com.example.chinlern.QuizReturnPerformanceTest#submittingAnAnswerShowsFeedbackOnTheNextFrameWithManyPacks,com.example.chinlern.ProfileStorageTest#packUpdatesReopenWithFeedbackAndAreClearedByAFullSaveOrReset,com.example.chinlern.AccidentalAnswerTest#mixedPackRollbackRestoresBothCountersWithoutTouchingOtherWords,com.example.chinlern.SharedWordsStoreTest#singlePackAnswersReachUncheckedHiddenCopiesAndUndoRestoresEveryCopyAfterReload'
+          script: bash tools/check_quiz_on_emulator.sh "emulator-${EMULATOR_PORT}"
       - name: Lint
         if: ${{ !cancelled() }}
         run: ./gradlew :app:lintDebug

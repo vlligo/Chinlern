@@ -22,8 +22,6 @@ class QuizReturnPerformanceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private fun store(activity: MainActivity) = MainActivity::class.java.getDeclaredField("store")
         .apply { isAccessible = true }.get(activity) as StudyStore
-    private fun render(activity: MainActivity) = MainActivity::class.java.getDeclaredMethod("render")
-        .apply { isAccessible = true }.invoke(activity)
 
     private fun fixture(route: String = "learn") {
         // An explicitly supplied private emulator fixture can reproduce a real library.
@@ -114,7 +112,7 @@ class QuizReturnPerformanceTest {
                     data.current = task
                     previousAttempts = data.studyEngine.peek(task).attempts
                     data.revealed = writing
-                    render(activity)
+                    activity.render()
                     val visible = views(activity.window.decorView).filter { it.isShown }
                     if (!writing) {
                         val word = data.studyWords.first { it.id == task.wordId }
@@ -154,7 +152,7 @@ class QuizReturnPerformanceTest {
                 data.current = data.tasks().first()
                 data.recordAnswer(true)
                 expectedToday = data.activitySummary().days[StudyActivity.date(System.currentTimeMillis())]!!.answers
-                data.route = "quiz"; render(activity)
+                data.route = "quiz"; activity.render()
             }
             var prepared = emptySet<String>()
             draw(scenario, onFrame = { prepared = preparedSections(it) }) { it.onBackPressedDispatcher.onBackPressed() }
@@ -183,7 +181,7 @@ class QuizReturnPerformanceTest {
                     val data = store(activity)
                     data.route = "quiz"
                     if (data.current == null) data.nextQuestion()
-                    render(activity)
+                    activity.render()
                 }
                 val result = draw(scenario) { it.onBackPressedDispatcher.onBackPressed() }
                 scenario.onActivity { assertEquals("learn", store(it).route) }

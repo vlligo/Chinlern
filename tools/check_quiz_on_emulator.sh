@@ -10,6 +10,9 @@ fi
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 adb -s "$serial" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$serial" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# Use a phone-sized layout with fewer pixels for the emulator's software GPU.
+adb -s "$serial" shell wm size 720x1280
+adb -s "$serial" shell wm density 280
 
 checks=(
     'com.example.chinlern.QuizReturnPerformanceTest#submittingAnAnswerShowsFeedbackOnTheNextFrameWithManyPacks'

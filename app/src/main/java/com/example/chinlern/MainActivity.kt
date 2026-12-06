@@ -63,6 +63,7 @@ import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textfield.TextInputEditText
 import java.text.DateFormat
 import java.util.Date
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -1249,6 +1250,7 @@ class MainActivity : AppCompatActivity() {
         render()
     }
     private var displayedQuizTasks = emptyList<Task>()
+    private val quizReviewDateFormat by lazy { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
 
     private fun quiz(answerSaved: Boolean = false) {
         if (store.sessionFinished && store.feedback == null) { shortResults(); return }
@@ -1480,7 +1482,8 @@ class MainActivity : AppCompatActivity() {
                     result.add(label("${other.hanzi} · ${other.pinyin} · ${other.meanings.joinToString(" / ")}", 17f), 6)
                 }
             }
-            result.add(label(if (store.answerIgnored) "Попытка отменена. Ошибки, серия ответов и срок повторения восстановлены." else "Следующее повторение: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(store.studyEngine.peek(task).due))}.", 13f, muted), 12)
+            quizReviewDateFormat.timeZone = TimeZone.getDefault()
+            result.add(label(if (store.answerIgnored) "Попытка отменена. Ошибки, серия ответов и срок повторения восстановлены." else "Следующее повторение: ${quizReviewDateFormat.format(Date(store.studyEngine.peek(task).due))}.", 13f, muted), 12)
             if (store.audioProvider == "hanping") {
                 result.add(button("Нет звука? Голос устройства") { useDeviceVoice(word) }, 12)
             }
@@ -1571,7 +1574,9 @@ class MainActivity : AppCompatActivity() {
         val task = store.current ?: return
         if (store.feedback != null) return
         voice.stop()
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(answerInput?.windowToken, 0)
+        answerInput?.windowToken?.let { token ->
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(token, 0)
+        }
         store.recordAnswer(correct)
         renderPage(answerSaved = true)
         if (store.speakAfterAnswer) store.studyWords.firstOrNull { it.id == task.wordId }?.let { play(it) }

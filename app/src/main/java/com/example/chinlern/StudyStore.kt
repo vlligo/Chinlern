@@ -67,7 +67,11 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         return progressIdentities[identity] ?: identity
     }
 
-    private fun progressMembers(word: Word) = wordGroups()[progressIdentity(word)].orEmpty()
+    private fun progressMembers(word: Word): List<MixedStudy.Origin> {
+        val groups = wordGroups()
+        val identity = SharedWords.identity(word)
+        return groups[progressIdentities[identity] ?: identity].orEmpty()
+    }
 
     private fun wordAt(origin: MixedStudy.Origin): Word? =
         (if (origin.packId == activePackId) words else packs.optJSONObject(origin.packId)?.let { decodedWords(it.getString("words")) })
@@ -85,8 +89,10 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     } ?: if (packId == activePackId) engine.step else packs.getJSONObject(packId).optInt("step")
 
     /** Read live shared results without writing preferences (also used by the overview). */
-    private fun sharedProgress(useLiveProgress: Boolean = true): Map<MixedStudy.Origin, Map<Skill, Progress?>> {
-        val groups = wordGroups().filterValues { it.size > 1 }
+    private fun sharedProgress(useLiveProgress: Boolean = true, affectedPacks: Set<String>? = null): Map<MixedStudy.Origin, Map<Skill, Progress?>> {
+        val groups = wordGroups().filterValues { members ->
+            members.size > 1 && (affectedPacks == null || members.any { it.packId in affectedPacks })
+        }
         if (groups.isEmpty()) return emptyMap()
         val live = mixed?.takeIf { useLiveProgress }
             ?.let { session -> session.sources.associate { it.id to session.progressFor(it) } }.orEmpty()
@@ -108,8 +114,8 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         }
     }
 
-    private fun reconcileSharedProgress(useLiveProgress: Boolean = true): Boolean {
-        val shared = sharedProgress(useLiveProgress)
+    private fun reconcileSharedProgress(useLiveProgress: Boolean = true, affectedPacks: Set<String>? = null): Boolean {
+        val shared = sharedProgress(useLiveProgress, affectedPacks)
         var changed = false
         shared.forEach { (origin, states) -> states.forEach { (skill, relative) ->
             val key = Task(origin.wordId, skill).key
@@ -245,13 +251,15 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     }
     private fun normalizePracticePacks() {
         // Concurrent hides on different devices can otherwise hide the entire library.
-        if (visiblePackNames.isEmpty()) {
+        val visibleIds = packs.keys().asSequence().filterNot(::isPackHidden).toMutableSet()
+        if (visibleIds.isEmpty()) {
             val id = packNames.first().first
             packs.getJSONObject(id).put("hidden", false)
             dirtyPacks.add(id)
+            visibleIds.add(id)
         }
         val previous = practicePackIds.toSet()
-        practicePackIds.retainAll(visiblePackNames.map { it.first }.toSet())
+        practicePackIds.retainAll(visibleIds)
         if (practicePackIds.isEmpty()) practicePackIds.add(visiblePackNames.first().first)
         if (previous != practicePackIds) mixed = null
     }
@@ -905,8 +913,10 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         if (lastPracticeAt == 0L && (current != null || shortSession)) touchPractice()
         mixed?.let { mixedPrevious = it.engine.previous }
         flushMixed()
-        // flushMixed already projected the live queue onto the pack states.
-        reconcileSharedProgress(useLiveProgress = false)
+        // An answer only advances the active and mixed packs. Reconcile all copies
+        // of identities in those packs, including unchecked and hidden copies.
+        val affectedPacks = if (scoringAnswer) dirtyPacks + activePackId else null
+        reconcileSharedProgress(useLiveProgress = false, affectedPacks = affectedPacks)
         val progressJson = encodeProgress(engine.progress, packs.getJSONObject(activePackId).optJSONObject("progress"))
         val vocabulary = encodedWords()
         packs.put(activePackId, packs.getJSONObject(activePackId).put("name", packName).put("words", vocabulary)

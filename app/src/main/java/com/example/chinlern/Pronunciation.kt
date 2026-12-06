@@ -13,6 +13,7 @@ class Pronunciation(private val activity: Activity, private val status: (String?
     private var ready = false
     private var initialized = false
     private var pendingDevice: Pair<String, Boolean>? = null
+    private var devicePlaybackRequested = false
     private var closed = false
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingHanping: Runnable? = null
@@ -46,9 +47,7 @@ class Pronunciation(private val activity: Activity, private val status: (String?
     fun play(word: Word, provider: String, slow: Boolean): String? {
         if (closed) return null
         if (provider == "hanping") {
-            pendingDevice = null
-            tts?.stop()
-            pendingHanping?.let { handler.removeCallbacks(it) }
+            stop()
             val wait = (hanpingBusyUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
             if (wait > 0) {
                 pendingHanping = Runnable {
@@ -75,8 +74,11 @@ class Pronunciation(private val activity: Activity, private val status: (String?
         }
         if (!ready) return "Китайский голос ещё не готов или не установлен. Откройте настройки озвучивания."
         tts?.setSpeechRate(if (slow) 0.65f else 0.9f)
-        return if (tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chinlearn-device") == TextToSpeech.SUCCESS) null
-        else "Не удалось воспроизвести звук. Проверьте настройки голоса."
+        if (tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chinlearn-device") == TextToSpeech.SUCCESS) {
+            devicePlaybackRequested = true
+            return null
+        }
+        return "Не удалось воспроизвести звук. Проверьте настройки голоса."
     }
     private fun launchHanping(word: Word): String? {
         // No completion callback is provided by Hanping. Space requests conservatively;
@@ -94,6 +96,14 @@ class Pronunciation(private val activity: Activity, private val status: (String?
             } catch (_: ActivityNotFoundException) { "Hanping не найден. Установите его или выберите системный голос." }
             catch (_: SecurityException) { "Эта версия Hanping не разрешает внешний запуск звука. Выберите системный голос." }
     }
-    fun stop() { pendingDevice = null; pendingHanping?.let { handler.removeCallbacks(it) }; pendingHanping = null; tts?.stop() }
+    fun stop() {
+        pendingDevice = null
+        pendingHanping?.let { handler.removeCallbacks(it) }
+        pendingHanping = null
+        if (devicePlaybackRequested) {
+            devicePlaybackRequested = false
+            tts?.stop()
+        }
+    }
     fun close() { closed = true; stop(); tts?.shutdown() }
 }

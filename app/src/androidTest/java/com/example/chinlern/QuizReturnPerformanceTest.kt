@@ -39,7 +39,7 @@ class QuizReturnPerformanceTest {
         }
         // Equivalent copies in an established library already share review history.
         val progress = JSONObject()
-        engine.progress.forEach { (key, value) -> progress.put(key, ProgressCodec.write(value)) }
+        engine.progress.forEach { (key, value) -> progress.put(key, ProgressCodec.write(value.copy(due = start))) }
         val packs = JSONObject()
         repeat(40) { index ->
             val words = (0 until 20).map { word -> seed.copy(id = "word$word", hanzi = "水${index / 4}-$word") }
@@ -58,12 +58,20 @@ class QuizReturnPerformanceTest {
             .putBoolean("onboardingDone", true).putString("route", route).commit()
     }
 
+    private data class Timing(val handlerMs: Double, val frameMs: Double, val uiCpuMs: Long) {
+        fun log(action: String, sample: Int) {
+            android.util.Log.i("QuizReturnPerformance",
+                "transition=$action sample=$sample handlerMs=$handlerMs frameMs=$frameMs uiCpuMs=$uiCpuMs")
+        }
+    }
+
     private fun draw(scenario: ActivityScenario<MainActivity>, onFrame: ((MainActivity) -> Unit)? = null,
-        action: (MainActivity) -> Unit): Pair<Double, Double> {
+        action: (MainActivity) -> Unit): Timing {
         val drawn = CountDownLatch(1)
         var start = 0L
         var handler = 0L
         var committed = 0L
+        var threadCpuTime = 0L
         scenario.onActivity { activity ->
             activity.window.decorView.viewTreeObserver.registerFrameCommitCallback {
                 committed = SystemClock.elapsedRealtimeNanos() - start
@@ -71,13 +79,15 @@ class QuizReturnPerformanceTest {
                 drawn.countDown()
             }
             start = SystemClock.elapsedRealtimeNanos()
+            val cpuStart = SystemClock.currentThreadTimeMillis()
             action(activity)
+            threadCpuTime = SystemClock.currentThreadTimeMillis() - cpuStart
             handler = SystemClock.elapsedRealtimeNanos() - start
             activity.window.decorView.invalidate()
         }
         assertTrue("The destination must submit a frame", drawn.await(15, TimeUnit.SECONDS))
         instrumentation.waitForIdleSync()
-        return handler / 1_000_000.0 to committed / 1_000_000.0
+        return Timing(handler / 1_000_000.0, committed / 1_000_000.0, threadCpuTime)
     }
 
     private fun preparedSections(activity: MainActivity): Set<String> {
@@ -91,10 +101,13 @@ class QuizReturnPerformanceTest {
     private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
 
+    private fun visibleAction(activity: MainActivity, title: String): TextView =
+        views(activity.window.decorView).filterIsInstance<TextView>().single { it.isShown && it.text == title }
+
     @Test fun submittingAnAnswerShowsFeedbackOnTheNextFrameWithManyPacks() {
         fixture(route = "quiz")
         android.util.Log.i("QuizReturnPerformance", "Quiz fixture ready")
-        val slowAnswers = mutableListOf<String>()
+        val slowTransitions = mutableListOf<String>()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             android.util.Log.i("QuizReturnPerformance", "Quiz activity ready")
             repeat(6) { iteration ->
@@ -103,6 +116,7 @@ class QuizReturnPerformanceTest {
                 val skill = if (writing) Skill.WRITING else Skill.CHARACTER_MEANING
                 val verdict = if (correct) "✓  Верно" else "Неверно"
                 lateinit var submit: TextView
+                lateinit var question: Task
                 var previousAttempts = 0
                 draw(scenario) { activity ->
                     val data = store(activity)
@@ -110,6 +124,7 @@ class QuizReturnPerformanceTest {
                     data.writing = writing
                     data.clearQuestion()
                     val task = data.tasks().filter { it.skill == skill }[iteration]
+                    question = task
                     data.current = task
                     previousAttempts = data.studyEngine.peek(task).attempts
                     data.revealed = writing
@@ -130,19 +145,38 @@ class QuizReturnPerformanceTest {
                         .any { it.isShown && it.text == verdict }
                 }) { assertTrue(submit.performClick()) }
                 assertTrue("The answer frame must show feedback", showedFeedback)
-                val timing = "$skill answer $iteration took ${result.first} ms in the click handler and ${result.second} ms to draw"
-                android.util.Log.i("QuizReturnPerformance", timing)
-                // Exercise each verdict once before timing repeat submissions on the hosted emulator.
-                if (iteration >= 3 && (result.first > 200 || result.second > 350)) slowAnswers.add(timing)
+                result.log("submit", iteration)
+                lateinit var next: TextView
                 scenario.onActivity {
                     val data = store(it)
                     assertEquals(correct, data.feedback)
                     assertEquals(previousAttempts + 1, data.studyEngine.peek(requireNotNull(data.current)).attempts)
                     assertTrue(data.canIgnoreAnswer)
+                    next = visibleAction(it, "Дальше")
+                }
+                val nextTiming = draw(scenario) { assertTrue(next.performClick()) }
+                nextTiming.log("next", iteration)
+                lateinit var overview: TextView
+                scenario.onActivity {
+                    val data = store(it)
+                    assertEquals("quiz", data.route)
+                    assertNull(data.feedback)
+                    assertNotNull(data.current)
+                    assertNotEquals(question, data.current)
+                    overview = visibleAction(it, "К обзору")
+                }
+                val menuTiming = draw(scenario) { assertTrue(overview.performClick()) }
+                menuTiming.log("menu", iteration)
+                scenario.onActivity { assertEquals("learn", store(it).route) }
+                // The first pass through each answer type warms up the same UI and storage paths.
+                if (iteration >= 3) {
+                    if (result.handlerMs > 200 || result.frameMs > 350) slowTransitions.add("$skill answer $iteration: $result")
+                    if (nextTiming.frameMs > 500) slowTransitions.add("Next question $iteration: $nextTiming")
+                    if (menuTiming.frameMs > 500) slowTransitions.add("Return to overview $iteration: $menuTiming")
                 }
             }
         }
-        assertTrue(slowAnswers.joinToString("\n"), slowAnswers.isEmpty())
+        assertTrue(slowTransitions.joinToString("\n"), slowTransitions.isEmpty())
     }
 
     @Test fun firstLearnFrameIsFreshAndDoesNotBuildHiddenSections() {
@@ -188,7 +222,7 @@ class QuizReturnPerformanceTest {
                 }
                 val result = draw(scenario) { it.onBackPressedDispatcher.onBackPressed() }
                 scenario.onActivity { assertEquals("learn", store(it).route) }
-                android.util.Log.i("QuizReturnPerformance", "return $iteration: handler=${result.first} ms, frame=${result.second} ms")
+                result.log("back", iteration)
             }
             scenario.onActivity { activity ->
                 val data = store(activity)

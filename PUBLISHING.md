@@ -1,5 +1,6 @@
 # Publish Chinlearn
 
+Before pushing release changes, run `bash tools/check_quiz_on_emulator.sh <emulator-serial>` on a disposable local emulator.
 Run the Android checks workflow on the source for every release, including RuStore.
 Publish only after the quiz feedback timing and progress persistence checks pass on the emulator.
 

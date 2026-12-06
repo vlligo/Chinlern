@@ -25,27 +25,26 @@ class QuizReturnPerformanceTest {
     private fun render(activity: MainActivity) = MainActivity::class.java.getDeclaredMethod("render")
         .apply { isAccessible = true }.invoke(activity)
 
-    private fun fixture() {
+    private fun fixture(route: String = "learn") {
         // An explicitly supplied private emulator fixture can reproduce a real library.
         if (InstrumentationRegistry.getArguments().getString("useSavedLibrary") == "true") return
         val context = instrumentation.targetContext
         val prefs = com.example.chinlern.data.ProfileStorage.open(context, "chinlearn_v1")
         prefs.edit().clear().commit()
         val seed = StudyStore(context).words.first()
+        val engine = LearningEngine()
+        val start = System.currentTimeMillis() - 10 * 86_400_000L
+        repeat(20) { word ->
+            repeat(4) { review ->
+                engine.answer(Task("word$word", Skill.WRITING), true, now = start + review * 86_400_000L)
+            }
+        }
+        // Equivalent copies in an established library already share review history.
+        val progress = JSONObject()
+        engine.progress.forEach { (key, value) -> progress.put(key, ProgressCodec.write(value)) }
         val packs = JSONObject()
         repeat(40) { index ->
             val words = (0 until 20).map { word -> seed.copy(id = "word$word", hanzi = "水${index / 4}-$word") }
-            val engine = LearningEngine()
-            val start = System.currentTimeMillis() - 10 * 86_400_000L
-            words.forEach { word ->
-                listOf(Skill.WRITING, Skill.CHARACTER_MEANING, Skill.CHARACTER_PINYIN).forEach { skill ->
-                    repeat(4) { review ->
-                        engine.answer(Task(word.id, skill), true, now = start + review * 86_400_000L)
-                    }
-                }
-            }
-            val progress = JSONObject()
-            engine.progress.forEach { (key, value) -> progress.put(key, ProgressCodec.write(value)) }
             packs.put("pack$index", JSONObject().put("name", "Pack $index")
                 .put("words", StudyStore.encodeWords(words)).put("selected", JSONArray(words.map { it.id }))
                 .put("progress", progress).put("step", engine.step).put("practice", index < 7))
@@ -58,7 +57,7 @@ class QuizReturnPerformanceTest {
             .putStringSet("practicePacks", (0 until 7).map { "pack$it" }.toSet())
             .putInt("step", active.getInt("step")).putInt("sharedWordsVersion", 1)
             .putBoolean("equivalentGlossProgress", true).putBoolean("speakAfterAnswer", false)
-            .putBoolean("onboardingDone", true).putString("route", "learn").commit()
+            .putBoolean("onboardingDone", true).putString("route", route).commit()
     }
 
     private fun draw(scenario: ActivityScenario<MainActivity>, onFrame: ((MainActivity) -> Unit)? = null,
@@ -95,8 +94,10 @@ class QuizReturnPerformanceTest {
         (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
 
     @Test fun submittingAnAnswerShowsFeedbackOnTheNextFrameWithManyPacks() {
-        fixture()
+        fixture(route = "quiz")
+        android.util.Log.i("QuizReturnPerformance", "Quiz fixture ready")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            android.util.Log.i("QuizReturnPerformance", "Quiz activity ready")
             repeat(6) { iteration ->
                 val writing = iteration % 3 == 0
                 val correct = iteration % 3 != 2

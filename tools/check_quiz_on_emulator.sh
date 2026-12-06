@@ -23,5 +23,5 @@ trap 'rm -f "$result"' EXIT
 
 adb -s "$serial" shell am instrument -w -e class "$classes" \
     com.example.chinlern.test/com.example.chinlern.SafeTestRunner | tee "$result"
-adb -s "$serial" logcat -d -s QuizReturnPerformance:I
+adb -s "$serial" logcat -d -s QuizReturnPerformance:I TestRunner:I AndroidRuntime:E
 grep -qF "OK (${#checks[@]} tests)" "$result"

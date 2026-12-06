@@ -20,6 +20,7 @@ Remaining work from the direction agreed on 2026-11-24.
 
 ## Design constraints
 
+- The first RuStore release uses an offline build with the same application ID. It omits Firebase and retains the active local library when installed over the existing release.
 - Preserve existing vocabulary, exercises, scheduling, shared progress, profiles, packs, backups, and sync during incremental changes. Keep migrations restart-safe, retain a recovery snapshot and legacy ID mappings, and verify backup round trips and compatibility with older sync clients.
 - Keep dictionary data separate from personal cards and progress. Show personal meanings first and retain source and language attribution for dictionary definitions. Preserve user wording and accepted answers across dictionary updates. Keep stable card IDs independent of mutable meanings, and preserve distinctions between readings and senses when matching cards.
 - Preserve original text and bind annotations and exercise targets to the source revision and quoted span. Respect Unicode boundaries and verify a span before restoring or relocating it. Keep reading and lookup free of progress changes, and keep assisted recall distinguishable from unaided recall.

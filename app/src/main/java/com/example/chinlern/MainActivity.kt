@@ -61,16 +61,14 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textfield.TextInputEditText
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseAuthException
-import com.google.firebase.FirebaseNetworkException
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var store: StudyStore
+    internal lateinit var store: StudyStore
+        private set
     private lateinit var voice: Pronunciation
     private var readerDialogs: ReaderDialogs? = null
     private val dictionaryScreens = mutableListOf<DictionaryScreen>()
@@ -81,16 +79,10 @@ class MainActivity : AppCompatActivity() {
     }
     private var cancelLibrarySearch: (() -> Unit)? = null
     private val librarySearchInputTag = Any()
-    private val auth by lazy { FirebaseAuth.getInstance() }
-    private var cloud: CloudSync? = null
-    private var profileUid: String? = null
-    private var authListener: FirebaseAuth.AuthStateListener? = null
-    private var verificationMessage: String? = null
-    private var verificationBusy = false
-    private var lastVerificationSentAt = 0L
-    private var accessRestoreUid: String? = null
-    private var syncStatus = "Синхронизация выключена"
-    private var syncStatusLabel: TextView? = null
+    private val accountSync = AccountSync(this)
+    internal var profileUid: String? = null
+        private set
+    internal var syncStatusLabel: TextView? = null
     private lateinit var pageScroll: ScrollView
     private lateinit var pageHolder: LinearLayout
     private lateinit var pageHost: SectionSwipeLayout
@@ -155,12 +147,12 @@ class MainActivity : AppCompatActivity() {
     private var wideContent = false
     private var contentWidthDp = 0
     private var selectionLabel: TextView? = null
-    private val jade by lazy { getColor(R.color.chinlern_jade) }
-    private val ink by lazy { getColor(R.color.chinlern_ink) }
-    private val muted by lazy { getColor(R.color.chinlern_muted) }
+    internal val jade by lazy { getColor(R.color.chinlern_jade) }
+    internal val ink by lazy { getColor(R.color.chinlern_ink) }
+    internal val muted by lazy { getColor(R.color.chinlern_muted) }
     private val paper by lazy { getColor(R.color.chinlern_paper) }
     private val pale by lazy { getColor(R.color.chinlern_pale_jade) }
-    private val orange = Color.rgb(152, 83, 36)
+    internal val orange = Color.rgb(152, 83, 36)
     private val red by lazy { getColor(R.color.chinlern_red) }
     private val gold by lazy { getColor(R.color.chinlern_gold) }
     private val importFile = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -286,9 +278,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         enableEdgeToEdge()
-        profileUid = auth.currentUser?.uid
+        profileUid = accountSync.initialProfile()
         store = StudyStore(this, profileUid)
-        connectCloud()
+        accountSync.connect()
         voice = Pronunciation(this, { error -> voiceMessage = error; audioNotice?.text = error ?: "Китайский голос готов" })
         onBackPressedDispatcher.addCallback(this, backCallback)
         libraryCardFilter = savedInstanceState?.takeIf { it.getString("dictionaryProfile") == profileUid }
@@ -304,31 +296,26 @@ class MainActivity : AppCompatActivity() {
             val source = OfflineDictionary.Source.entries.firstOrNull { it.id == state.getString("dictionarySource") }
             state.getString("dictionaryQuery")?.let { vocabularySearch(it, source) }
         }
-        authListener = FirebaseAuth.AuthStateListener { firebase ->
-            val nextUid = firebase.currentUser?.uid
-            if (nextUid != profileUid) {
-                dictionaryScreens.toList().asReversed().forEach(DictionaryScreen::close)
-                readerDialogs?.close(); readerDialogs = null
-                libraryCardFilter = ""
-                cloud?.close(); cloud = null
-                store.save()
-                accessRestoreUid = null
-                verificationMessage = null
-                lastVerificationSentAt = 0L
-                profileUid = nextUid
-                store = StudyStore(this, nextUid)
-                store.route = "settings"
-                connectCloud()
-                render()
-            }
-        }.also { auth.addAuthStateListener(it) }
+        accountSync.start()
+    }
+
+    internal fun switchAccount(nextUid: String?) {
+        dictionaryScreens.toList().asReversed().forEach(DictionaryScreen::close)
+        readerDialogs?.close()
+        readerDialogs = null
+        libraryCardFilter = ""
+        store.save()
+        profileUid = nextUid
+        store = StudyStore(this, nextUid)
+        store.route = "settings"
+        accountSync.connect()
+        render()
     }
     override fun onResume() {
         super.onResume()
         if (::store.isInitialized && store.refreshPractice()) render()
         scheduleListeningAudio()
-        if (auth.currentUser?.isEmailVerified == false) refreshVerification(false)
-        else cloud?.sync()
+        accountSync.resume()
     }
     override fun onPause() {
         backMotion.reset()
@@ -338,7 +325,7 @@ class MainActivity : AppCompatActivity() {
         pendingListening?.let { window.decorView.removeCallbacks(it) }; pendingListening = null
         // Hanping briefly opens an external activity. Do not replay again on its return.
         if (::store.isInitialized && store.audioProvider != "hanping") lastListeningPrompt = null
-        super.onPause(); if (::store.isInitialized) store.save(); cloud?.sync(); if (::voice.isInitialized) voice.stop()
+        super.onPause(); if (::store.isInitialized) store.save(); accountSync.pause(); if (::voice.isInitialized) voice.stop()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -368,69 +355,32 @@ class MainActivity : AppCompatActivity() {
         librarySearchWorker.shutdownNow()
         dictionaryScreens.toList().asReversed().forEach(DictionaryScreen::close)
         readerDialogs?.close()
-        authListener?.let { auth.removeAuthStateListener(it) }
-        cloud?.close()
+        accountSync.close()
         if (::voice.isInitialized) voice.close()
         super.onDestroy()
     }
 
-    private fun connectCloud() {
-        cloud?.close(); cloud = null
-        syncStatus = when {
-            !store.syncAccess.enabled -> "Синхронизация выключена — данные сохраняются на устройстве"
-            profileUid == null -> "Войдите, чтобы синхронизировать наборы, тексты и прогресс"
-            auth.currentUser?.isEmailVerified != true -> "Подтвердите почту, чтобы начать синхронизацию"
-            else -> "Ожидание синхронизации…"
-        }
-        if (!store.syncAccess.hasAccess && profileUid != null && auth.currentUser?.isEmailVerified == true && accessRestoreUid != profileUid) {
-            val uid = profileUid!!
-            val targetStore = store
-            accessRestoreUid = uid
-            syncStatus = "Проверяем прежний доступ к синхронизации…"
-            com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(uid)
-                .collection("sync").document("state").get(com.google.firebase.firestore.Source.SERVER)
-                .addOnSuccessListener { snapshot ->
-                    if (store !== targetStore || profileUid != uid || auth.currentUser?.isEmailVerified != true) return@addOnSuccessListener
-                    if (snapshot.exists() && snapshot.getLong("schema") == SyncSnapshot.VERSION.toLong()) {
-                        store.syncAccess.rememberPreviousAccess()
-                    }
-                    connectCloud()
-                    if (store.route == "settings") render()
-                }.addOnFailureListener {
-                    if (store !== targetStore || profileUid != uid) return@addOnFailureListener
-                    accessRestoreUid = null
-                    syncStatus = "Не удалось проверить прежний доступ. Подключитесь к сети и повторите проверку."
-                    syncStatusLabel?.text = syncStatus
-                }
-        }
-        if (!store.syncAccess.enabled || auth.currentUser?.isEmailVerified != true) return
-        profileUid?.let { uid -> cloud = CloudSync(store, uid, { status ->
-            syncStatus = status
-            syncStatusLabel?.text = status
-        }, { _, changed ->
-            if (changed) {
-                readerDialogs?.refreshAfterSync()
-                if (store.route != "quiz") render()
-            }
-        }) }
+    internal fun refreshSyncedContent() {
+        readerDialogs?.refreshAfterSync()
+        if (store.route != "quiz") render()
     }
 
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    internal fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun bg(color: Int, radius: Int = 20) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
     private fun floatingBarBackground() = bg(ColorUtils.setAlphaComponent(Color.WHITE, 235), 24).apply {
         setStroke(dp(1), Color.rgb(231, 224, 209))
     }
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    private fun LinearLayout.add(view: View, top: Int = 0, height: Int = -2) { addView(view, LinearLayout.LayoutParams(-1, if (height >= 0) dp(height) else height).apply { topMargin = dp(top) }) }
-    private fun label(value: String, size: Float = 16f, color: Int = ink, bold: Boolean = false) = TextView(this).apply {
+    internal fun LinearLayout.add(view: View, top: Int = 0, height: Int = -2) { addView(view, LinearLayout.LayoutParams(-1, if (height >= 0) dp(height) else height).apply { topMargin = dp(top) }) }
+    internal fun label(value: String, size: Float = 16f, color: Int = ink, bold: Boolean = false) = TextView(this).apply {
         text = value; textSize = size; setTextColor(color); if (bold) setTypeface(typeface, Typeface.BOLD)
         setLineSpacing(dp(3).toFloat(), 1f)
     }
     private fun heading(value: String) {
         content.add(label(value, 30f, ink, true), 4)
     }
-    private fun button(title: String, primary: Boolean = false, action: () -> Unit) = MaterialButton(this).apply {
+    internal fun button(title: String, primary: Boolean = false, action: () -> Unit) = MaterialButton(this).apply {
         text = title; isAllCaps = false; setSingleLine(false); maxLines = Int.MAX_VALUE; minWidth = 0; ellipsize = null; textSize = 16f; cornerRadius = dp(14); minHeight = dp(52)
         setPadding(dp(16), dp(8), dp(16), dp(8)); insetTop = 0; insetBottom = 0
         backgroundTintList = ColorStateList.valueOf(if (primary) red else pale)
@@ -453,7 +403,7 @@ class MainActivity : AppCompatActivity() {
             gravity = alignment
         })
     }
-    private fun card(color: Int = Color.WHITE) = column().apply { background = bg(color, 18).apply { if (color == Color.WHITE) setStroke(dp(1), Color.rgb(231, 224, 209)) }; setPadding(dp(22), dp(22), dp(22), dp(22)) }
+    internal fun card(color: Int = Color.WHITE) = column().apply { background = bg(color, 18).apply { if (color == Color.WHITE) setStroke(dp(1), Color.rgb(231, 224, 209)) }; setPadding(dp(22), dp(22), dp(22), dp(22)) }
     private fun LinearLayout.twoButtons(first: MaterialButton, second: MaterialButton) {
         if (resources.configuration.fontScale > 1.2f || (!wideContent && (first.text.length > 12 || second.text.length > 12))) {
             add(first, 12); add(second, 8); return
@@ -492,7 +442,7 @@ class MainActivity : AppCompatActivity() {
     private fun useSection(page: SectionPage) {
         pageFrame = page.frame; pageScroll = page.scroll; pageHolder = page.holder
         content = page.content; sectionList = page.list; syncStatusLabel = page.syncLabel
-        syncStatusLabel?.let { if (it.text != syncStatus) it.text = syncStatus }
+        syncStatusLabel?.let { if (it.text != accountSync.status) it.text = accountSync.status }
     }
 
     private fun rememberSectionScroll(route: String) {
@@ -733,7 +683,7 @@ class MainActivity : AppCompatActivity() {
         if (searchBar == null) restoreListPosition(savedPosition?.first ?: 0, savedPosition?.second ?: 0)
     }
 
-    private fun render() = renderPage()
+    internal fun render() = renderPage()
 
     private fun renderPage(answerSaved: Boolean = false) {
         backMotion.reset()
@@ -751,7 +701,7 @@ class MainActivity : AppCompatActivity() {
             quizActions.visibility = View.GONE
             quizDock.scrollTo(0, 0)
             pageScroll.scrollTo(0, 0)
-            selectionLabel?.text = "${store.studyWords.size} слов"
+            if (!answerSaved) selectionLabel?.text = "${store.studyWords.size} слов"
             quiz(answerSaved)
             scheduleListeningAudio()
             ViewCompat.requestApplyInsets(pageFrame.rootView)
@@ -1298,10 +1248,13 @@ class MainActivity : AppCompatActivity() {
         if (store.current == null) store.nextQuestion()
         render()
     }
+    private var displayedQuizTasks = emptyList<Task>()
+
     private fun quiz(answerSaved: Boolean = false) {
         if (store.sessionFinished && store.feedback == null) { shortResults(); return }
-        // The compact result only needs the question that was just scored.
-        val tasks = if (answerSaved && !tablet) listOfNotNull(store.current) else store.tasks()
+        val tasks = if (answerSaved) {
+            if (tablet) displayedQuizTasks else listOfNotNull(store.current)
+        } else store.tasks().also { displayedQuizTasks = it }
         // Recheck restored questions too, including completed prompts saved before a voice change or update.
         if (store.current != null && store.current !in tasks) store.clearQuestion()
         if (tasks.isEmpty()) {
@@ -1593,9 +1546,11 @@ class MainActivity : AppCompatActivity() {
         pendingListening?.let { window.decorView.removeCallbacks(it) }; pendingListening = null
         if (!::store.isInitialized || !::voice.isInitialized) return
         val task = store.current
-        val word = store.studyWords.firstOrNull { it.id == task?.wordId }
-        if (store.route != "quiz" || store.feedback != null || store.sessionFinished || word == null ||
-            task?.skill !in setOf(Skill.AUDIO_MEANING, Skill.AUDIO_CHARACTER) || store.needsPreview(word)) {
+        val word = if (store.route == "quiz" && store.feedback == null && !store.sessionFinished &&
+            (task?.skill == Skill.AUDIO_MEANING || task?.skill == Skill.AUDIO_CHARACTER)) {
+            store.studyWords.firstOrNull { it.id == task.wordId }
+        } else null
+        if (word == null || store.needsPreview(word)) {
             lastListeningPrompt = null
             return
         }
@@ -2723,40 +2678,7 @@ class MainActivity : AppCompatActivity() {
             panels.addView(optionsColumn, LinearLayout.LayoutParams(0, -2, 1f))
             content.add(panels)
         }
-        val account = card()
-        account.add(label("Аккаунт и синхронизация", 21f, ink, true))
-        account.add(label(auth.currentUser?.email ?: "Без аккаунта", 16f, jade), 12)
-        syncStatusLabel = label(syncStatus, 14f, muted)
-        account.add(syncStatusLabel!!, 8)
-        if (profileUid == null) {
-            account.add(label("Ваши локальные наборы и результаты присоединятся к первому аккаунту на этом устройстве.", 14f, muted), 10)
-            account.add(button("Войти / создать аккаунт", true) { accountDialog() }, 14)
-        } else {
-            val verified = auth.currentUser?.isEmailVerified == true
-            account.add(label(if (verified) "Почта подтверждена" else "Подтвердите электронную почту по ссылке в письме.", 15f, if (verified) jade else orange), 12)
-            verificationMessage?.let { account.add(label(it, 14f, muted), 8) }
-            if (!verified) {
-                account.add(button("Отправить письмо подтверждения") { sendVerification() }.apply { isEnabled = !verificationBusy }, 10)
-                account.add(button("Я подтвердил почту", true) { refreshVerification(true) }.apply { isEnabled = !verificationBusy }, 8)
-            }
-            if (store.lastSyncedAt > 0) account.add(label("Последняя синхронизация: ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(store.lastSyncedAt))}", 13f, muted), 8)
-            if (store.syncAccess.enabled) {
-                account.add(button("Синхронизировать сейчас", true) { cloud?.sync() }.apply { isEnabled = verified }, 14)
-                account.add(button("Выключить синхронизацию") {
-                    store.syncAccess.disable(); connectCloud(); render()
-                }, 8)
-            } else {
-                account.add(button("Включить синхронизацию") { unlockSync() }.apply { isEnabled = verified }, 14)
-                if (!store.syncAccess.hasAccess) account.add(button("Проверить прежний доступ") { accessRestoreUid = null; connectCloud(); render() }.apply { isEnabled = verified }, 8)
-            }
-            account.add(button("Выйти из аккаунта") {
-                ScrollableDialogBuilder(this).setTitle("Выйти из аккаунта?")
-                    .setMessage("Наборы, тексты и прогресс останутся на устройстве. Доступ к синхронизации сохранится для этого аккаунта; повторно вводить пароль доступа не потребуется.")
-                    .setPositiveButton("Выйти") { _, _ -> auth.signOut() }.setNegativeButton("Отмена", null).show()
-            }, 8)
-        }
-        account.add(label("Сохраняются текущие наборы и прогресс, без постоянного журнала ответов. Без сети можно продолжать учиться. Если один набор изменился на двух устройствах, сохраняются обе версии. Незавершённый ответ и настройки голоса остаются на устройстве.", 13f, muted), 12)
-        accountColumn.add(account, 20)
+        accountSync.addCard(accountColumn)
         val backup = card()
         backup.add(label("Резервная копия", 21f, ink, true))
         backup.add(label("В копию входят наборы, выбор слов, прогресс и расписание повторений. Файл можно перенести на другое устройство без входа в аккаунт.", 14f, muted), 10)
@@ -2809,174 +2731,11 @@ class MainActivity : AppCompatActivity() {
         optionsColumn.add(about, 16)
         val privacy = card()
         privacy.add(label("Ваши данные", 21f, ink, true))
-        privacy.add(label("Слова, синонимы, тексты и результаты сохраняются на устройстве. Учётная запись необязательна. После подтверждения почты и включения синхронизации наборы, тексты и прогресс также хранятся в Google Firebase и доступны на ваших устройствах под тем же аккаунтом. Разные аккаунты имеют отдельные локальные библиотеки. При удалении приложения неотправленные данные могут быть потеряны. Экспорт JSON сохраняет словарь; результаты в него не входят. Разрешение на синхронизацию не переносится на другие устройства через резервную копию Android.\n\nПри использовании Hanping выбранное слово передаётся этому приложению. Системный голос может использовать интернет, если выбран сетевой голос.", 14f, muted), 12)
+        privacy.add(label(accountSync.privacy, 14f, muted), 12)
         accountColumn.add(privacy, 16)
     }
 
-    private fun accountDialog() {
-        val box = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
-        val email = field("Электронная почта", "", box).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-            setSingleLine(true)
-        }
-        fun passwordField(title: String): TextInputEditText = field(title, "", box).apply {
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
-            (parent.parent as TextInputLayout).endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
-        }
-        val password = passwordField("Пароль")
-        val confirmation = passwordField("Повторите пароль")
-        val confirmationLayout = confirmation.parent.parent as TextInputLayout
-        confirmationLayout.visibility = View.GONE
-        var creatingAccount = false
-        val result = label("", 13f, muted).apply {
-            visibility = View.GONE
-            doAfterTextChanged { visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE }
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        box.add(result, 10)
-        val reset = button("Забыли пароль?") { }
-        box.add(reset, 10)
-        val dialog = ScrollableDialogBuilder(this).setTitle("Вход в Chinlearn").setView(ScrollView(this).apply { addView(box) }.withDragScrollbar())
-            .setPositiveButton("Войти", null).setNeutralButton("Создать аккаунт", null)
-            .setNegativeButton("Отмена", null).create()
-        dialog.setOnShowListener {
-            fun busy(value: Boolean) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = !value
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = !value
-                reset.isEnabled = !value
-            }
-            fun authenticate(create: Boolean) {
-                val address = email.text.toString().trim()
-                val secret = password.text.toString()
-                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(address).matches()) { email.error = "Введите электронную почту"; return }
-                if (secret.isBlank() || (create && secret.length < 6)) { password.error = "Введите пароль${if (create) " от 6 символов" else ""}"; return }
-                if (create && secret != confirmation.text.toString()) { confirmation.error = "Пароли не совпадают"; confirmation.requestFocus(); return }
-                confirmation.error = null
-                busy(true); result.text = "Подключение…"
-                val task = if (create) auth.createUserWithEmailAndPassword(address, secret) else auth.signInWithEmailAndPassword(address, secret)
-                task.addOnCompleteListener { completed ->
-                    if (completed.isSuccessful && create) {
-                        // Send even if registration completes while the Activity is stopped.
-                        auth.setLanguageCode("ru")
-                        completed.result.user?.sendEmailVerification()?.addOnCompleteListener { sent ->
-                            if (!isDestroyed) {
-                                verificationMessage = if (sent.isSuccessful) "Письмо отправлено. Откройте ссылку, затем вернитесь в приложение. Проверьте также папку «Спам»."
-                                    else "Аккаунт создан, но письмо не отправлено. ${authError(sent.exception)} Повторите отправку в настройках."
-                                if (sent.isSuccessful) lastVerificationSentAt = android.os.SystemClock.elapsedRealtime()
-                                if (store.route == "settings") render()
-                            }
-                        }
-                    }
-                    if (!isDestroyed) {
-                        busy(false)
-                        if (completed.isSuccessful) { dialog.dismiss(); toast(if (create) "Аккаунт создан. Подтвердите почту." else "Вы вошли в аккаунт") }
-                        else result.text = authError(completed.exception)
-                    }
-                }
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { authenticate(creatingAccount) }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                creatingAccount = !creatingAccount
-                confirmation.text?.clear(); confirmation.error = null; password.error = null
-                confirmationLayout.visibility = if (creatingAccount) View.VISIBLE else View.GONE
-                reset.visibility = if (creatingAccount) View.GONE else View.VISIBLE
-                dialog.setTitle(if (creatingAccount) "Создать аккаунт" else "Вход в Chinlearn")
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = if (creatingAccount) "Зарегистрироваться" else "Войти"
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).text = if (creatingAccount) "Уже есть аккаунт" else "Создать аккаунт"
-                result.text = if (creatingAccount) "Пароль от 6 символов." else ""
-            }
-            reset.setOnClickListener {
-                val address = email.text.toString().trim()
-                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(address).matches()) { email.error = "Сначала введите электронную почту"; return@setOnClickListener }
-                busy(true)
-                auth.sendPasswordResetEmail(address).addOnCompleteListener(this) { completed ->
-                    busy(false)
-                    result.text = if (completed.isSuccessful) "Если аккаунт существует, письмо для восстановления отправлено. Проверьте почту." else authError(completed.exception)
-                }
-            }
-        }
-        dialog.show()
-    }
-
-    private fun unlockSync() {
-        if (auth.currentUser?.isEmailVerified != true) return
-        if (store.syncAccess.resume()) { connectCloud(); render(); return }
-        val uid = profileUid
-        val box = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
-        box.add(label("Введите отдельный пароль доступа к синхронизации. Он отличается от пароля аккаунта.", 14f, muted))
-        val password = field("Пароль доступа к синхронизации", "", box).apply {
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            (parent.parent as TextInputLayout).endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
-        }
-        val dialog = ScrollableDialogBuilder(this).setTitle("Включить синхронизацию")
-            .setView(box).setPositiveButton("Включить", null).setNegativeButton("Отмена", null).create()
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (uid != profileUid || auth.currentUser?.isEmailVerified != true) { dialog.dismiss(); return@setOnClickListener }
-            if (!store.syncAccess.enable(password.text.toString())) password.error =
-                if (BuildConfig.SYNC_PASSWORD_SHA256.isBlank()) "В этой сборке не настроен первый доступ к синхронизации"
-                else "Пароль доступа не подходит к этой сборке. Если вы уже синхронизировались, повторите проверку прежнего доступа."
-            else { password.text?.clear(); dialog.dismiss(); connectCloud(); render() }
-        } }
-        dialog.show()
-    }
-
-    private fun sendVerification() {
-        val user = auth.currentUser ?: return
-        if (verificationBusy) return
-        if (lastVerificationSentAt != 0L && android.os.SystemClock.elapsedRealtime() - lastVerificationSentAt < 60_000) {
-            toast("Повторная отправка доступна через минуту после предыдущей"); return
-        }
-        verificationBusy = true
-        auth.setLanguageCode("ru")
-        user.sendEmailVerification().addOnCompleteListener { sent ->
-            verificationBusy = false
-            if (isDestroyed || auth.currentUser?.uid != user.uid) return@addOnCompleteListener
-            verificationMessage = if (sent.isSuccessful) "Письмо отправлено. Перейдите по ссылке и нажмите «Я подтвердил почту». Проверьте также папку «Спам»."
-                else "Не удалось отправить письмо. ${authError(sent.exception)}"
-            if (sent.isSuccessful) lastVerificationSentAt = android.os.SystemClock.elapsedRealtime()
-            render()
-        }
-        render()
-    }
-
-    private fun refreshVerification(showResult: Boolean) {
-        val user = auth.currentUser ?: return
-        if (verificationBusy) return
-        verificationBusy = true
-        user.reload().continueWithTask { reloaded ->
-            if (!reloaded.isSuccessful) throw reloaded.exception ?: IllegalStateException("Не удалось проверить почту")
-            user.getIdToken(true)
-        }.addOnCompleteListener { refreshed ->
-            verificationBusy = false
-            if (isDestroyed || auth.currentUser?.uid != user.uid) return@addOnCompleteListener
-            if (refreshed.isSuccessful && user.isEmailVerified) {
-                verificationMessage = "Почта подтверждена. Можно включить синхронизацию."
-                if (cloud == null) connectCloud()
-            } else if (showResult) {
-                verificationMessage = if (refreshed.isSuccessful) "Почта пока не подтверждена. Откройте ссылку из письма и повторите проверку."
-                    else authError(refreshed.exception)
-            }
-            if (store.route == "settings") render()
-        }
-        if (showResult) render()
-    }
-
-    private fun authError(error: Exception?): String = when {
-        error is FirebaseNetworkException -> "Нет соединения. Проверьте интернет и повторите попытку."
-        else -> when ((error as? FirebaseAuthException)?.errorCode) {
-            "ERROR_EMAIL_ALREADY_IN_USE" -> "Этот адрес уже зарегистрирован. Нажмите «Войти»."
-            "ERROR_INVALID_EMAIL" -> "Проверьте адрес электронной почты."
-            "ERROR_WEAK_PASSWORD" -> "Пароль не соответствует требованиям Firebase. Выберите более сложный пароль."
-            "ERROR_OPERATION_NOT_ALLOWED" -> "Включите Email/Password в Firebase Console → Authentication."
-            "ERROR_TOO_MANY_REQUESTS" -> "Слишком много попыток. Попробуйте позже."
-            "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND", "ERROR_INVALID_LOGIN_CREDENTIALS" -> "Проверьте почту и пароль или создайте аккаунт."
-            else -> "Не удалось войти: ${error?.localizedMessage ?: "повторите попытку"}"
-        }
-    }
-    private fun field(title: String, initial: String, parent: LinearLayout, multiline: Boolean = false): TextInputEditText {
+    internal fun field(title: String, initial: String, parent: LinearLayout, multiline: Boolean = false): TextInputEditText {
         val layout = TextInputLayout(this).apply {
             hint = title
             val neutral = ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_hovered), intArrayOf()), intArrayOf(Color.LTGRAY, jade, muted, Color.rgb(142, 146, 137)))
@@ -3165,7 +2924,7 @@ class MainActivity : AppCompatActivity() {
         startActivity(StrokeOrderActivity.intent(this, word.writtenForms, word.pinyin))
     }
     private fun message(title: String, body: String) { ScrollableDialogBuilder(this).setTitle(title).setMessage(body).setPositiveButton("Понятно", null).show() }
-    private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
+    internal fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
         val output = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(8192)

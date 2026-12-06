@@ -2,6 +2,7 @@ package com.example.chinlern
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.chinlern.data.ProfileStorage
 import com.example.chinlern.data.VocabularyReference
 import com.example.chinlern.dictionary.DictionaryBookmarks
 import com.example.chinlern.texts.TextLibrary
@@ -22,8 +23,8 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     private val textSyncListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (TextSync.isDataKey(key)) onSyncDataChanged?.invoke()
     }
-    private var lastSyncSnapshot = ""
-    private val savedPackJson = mutableMapOf<String, String>()
+    private val lastSavedPacks = mutableMapOf<String, String>()
+    private val dirtyPacks = mutableSetOf<String>()
     private var encodedVocabulary: Pair<List<Word>, String>? = null
     private var indexedVocabulary: Map<String, String>? = null
     private var progressIdentities = emptyMap<SharedWords.Identity, SharedWords.Identity>()
@@ -120,7 +121,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
                 if (target == null) {
                     if (updated == null) engine.progress.remove(key) else engine.progress[key] = updated
                 } else if (updated == null) target.remove(key) else target.put(key, writeProgress(updated))
-                savedPackJson.remove(origin.packId)
+                dirtyPacks.add(origin.packId)
             }
         } }
         mixed?.let { session -> shared.forEach { (origin, states) ->
@@ -247,7 +248,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         if (visiblePackNames.isEmpty()) {
             val id = packNames.first().first
             packs.getJSONObject(id).put("hidden", false)
-            savedPackJson.remove(id)
+            dirtyPacks.add(id)
         }
         val previous = practicePackIds.toSet()
         practicePackIds.retainAll(visiblePackNames.map { it.first }.toSet())
@@ -352,8 +353,9 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             cardsByProgressIdentity[group].orEmpty().any { introductions.has(introductionKey(it)) }
     }
 
-    fun needsPreview(word: Word, source: LearningEngine = studyEngine) = !hasIntroduction(word) &&
-        Skill.entries.none { source.progress[Task(word.id, it).key]?.let { p -> p.attempts > 0 || p.mastered } == true }
+    fun needsPreview(word: Word, source: LearningEngine = studyEngine) =
+        Skill.entries.none { source.progress[Task(word.id, it).key]?.let { p -> p.attempts > 0 || p.mastered } == true } &&
+            !hasIntroduction(word)
     fun introduce(word: Word) {
         touchPractice()
         introductions.put(introductionKey(SharedWords.identity(word)), today())
@@ -560,7 +562,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             } else if (packs.has(source.id)) {
                 val pack = packs.getJSONObject(source.id)
                 pack.put("progress", encodeProgress(progress, pack.optJSONObject("progress"))).put("step", step)
-                savedPackJson.remove(source.id)
+                dirtyPacks.add(source.id)
             }
         } }
     }
@@ -899,9 +901,6 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
     }
 
     private fun save(editor: SharedPreferences.Editor, resetPractice: Boolean = false, scoringAnswer: Boolean = false) {
-        // General saves may follow vocabulary or pack metadata edits. Scoring only
-        // changes the active pack, mixed-session packs, and shared progress.
-        if (!scoringAnswer) savedPackJson.clear()
         reviewSelection = null
         if (lastPracticeAt == 0L && (current != null || shortSession)) touchPractice()
         mixed?.let { mixedPrevious = it.engine.previous }
@@ -912,7 +911,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         val vocabulary = encodedWords()
         packs.put(activePackId, packs.getJSONObject(activePackId).put("name", packName).put("words", vocabulary)
             .put("selected", JSONArray(selected.toList())).put("progress", progressJson).put("step", engine.step))
-        savedPackJson.remove(activePackId)
+        dirtyPacks.add(activePackId)
         normalizePracticePacks()
         // Keep practice membership in the synced pack, alongside its word checkboxes.
         packs.keys().forEach { id ->
@@ -920,21 +919,23 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             val enabled = id in practicePackIds
             if (pack.opt("practice") != enabled) {
                 pack.put("practice", enabled)
-                savedPackJson.remove(id)
+                dirtyPacks.add(id)
             }
         }
-        val packData = buildString {
-            append('{')
-            packs.keys().forEach { id ->
-                if (length > 1) append(',')
-                append(JSONObject.quote(id))
-                append(':')
-                append(savedPackJson.getOrPut(id) { packs.getJSONObject(id).toString() })
-            }
-            append('}')
+        val saved = (if (scoringAnswer) dirtyPacks.asSequence() else packs.keys().asSequence())
+            .filter(packs::has).associateWith { packs.getJSONObject(it).toString() }
+        val syncDataChanged = if (scoringAnswer) {
+            ProfileStorage.stagePackUpdates(editor, saved)
+            saved.any { (id, payload) -> lastSavedPacks[id] != payload }
+        } else {
+            libraryRepository.stageEncoded(editor, saved.entries.joinToString(",", "{", "}") { (id, payload) ->
+                "${JSONObject.quote(id)}:$payload"
+            })
+            editor.putString("syncBase", syncBaseText()).putString("syncRevision", syncRevision)
+                .putLong("lastSyncedAt", lastSyncedAt)
+            lastSavedPacks != saved
         }
-        libraryRepository.stageEncoded(editor, packData)
-            .putLong("lastPracticeAt", lastPracticeAt).putString("practiceDay", practiceDay).putString("shortSession", session.toString()).putString("introductions", introductions.toString())
+        editor.putLong("lastPracticeAt", lastPracticeAt).putString("practiceDay", practiceDay).putString("shortSession", session.toString()).putString("introductions", introductions.toString())
             .putString("srsRetention", desiredRetention.toString()).putBoolean("onboardingDone", onboardingDone).putInt("dailyNewWords", dailyNewWords).putStringSet("practicePacks", practicePackIds.toSet()).putString("activePack", activePackId).putString("words", vocabulary).putStringSet("selected", selected.toSet())
             .putString("progress", progressJson.toString()).putInt("step", engine.step)
             .putString("previous", engine.previous?.key).putString("mixedPrevious", mixedPrevious?.key).putBoolean("audio", audioEnabled)
@@ -946,8 +947,6 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             .putString("before", beforeAnswer?.let { writeProgress(it).toString() })
             .putString("answerUndo", answerUndo?.toString()).putBoolean("answerIgnored", answerIgnored)
             .putString("strokes", strokes)
-            .putString("syncBase", syncBaseText()).putString("syncRevision", syncRevision)
-            .putLong("lastSyncedAt", lastSyncedAt)
         if (resetPractice) {
             editor.putString("shortSession", "{}").remove("mixedPrevious").remove("current")
                 .putInt("feedback", -1).putBoolean("revealed", false).putString("draft", "")
@@ -955,14 +954,16 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
                 .remove("answerUndo").putBoolean("answerIgnored", false).putString("strokes", "")
         }
         editor.apply()
+        dirtyPacks.clear()
         if (resetPractice) {
             session = JSONObject()
             mixed = null
             mixedPrevious = null
             clearQuestion()
         }
-        // Change detection needs only local equality. Canonicalize when sync actually runs.
-        if (packData != lastSyncSnapshot) { lastSyncSnapshot = packData; onSyncDataChanged?.invoke() }
+        if (!scoringAnswer) lastSavedPacks.clear()
+        lastSavedPacks.putAll(saved)
+        if (syncDataChanged) onSyncDataChanged?.invoke()
     }
 
     private val canonicalPackCache = mutableMapOf<String, Pair<String, String>>()

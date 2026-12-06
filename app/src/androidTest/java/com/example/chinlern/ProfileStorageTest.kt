@@ -8,6 +8,41 @@ import org.junit.Test
 import java.util.UUID
 
 class ProfileStorageTest {
+    @Test fun packUpdatesReopenWithFeedbackAndAreClearedByAFullSaveOrReset() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "pack-updates-test-${UUID.randomUUID()}"
+        val profile = ProfileStorage.open(context, name)
+        val checkpoint = """{"active":{"step":2},"other":{"step":8}}"""
+        profile.edit().putString("packs", checkpoint).commit()
+
+        val answer = profile.edit().putInt("feedback", 1)
+        ProfileStorage.stagePackUpdates(answer, mapOf("active" to """{"step":3}"""))
+        assertTrue(answer.commit())
+        val reopened = ProfileStorage.open(context, name)
+        assertEquals(1, reopened.getInt("feedback", -1))
+        val merged = """{"active":{"step":3},"other":{"step":8}}"""
+        assertEquals(merged, reopened.getString("packs", null))
+        assertEquals(merged, reopened.all["packs"])
+
+        val refreshed = """{"other":{"step":10}}"""
+        reopened.edit().putString("packs", refreshed).commit()
+        assertEquals(refreshed, profile.getString("packs", null))
+
+        val next = profile.edit().putInt("feedback", 0)
+        ProfileStorage.stagePackUpdates(next, mapOf("other" to """{"step":11}"""))
+        assertTrue(next.commit())
+        reopened.edit().clear().commit()
+        assertFalse(profile.contains("packs"))
+        assertNull(profile.getString("packs", null))
+        assertTrue(profile.all.isEmpty())
+
+        val firstAnswer = profile.edit().putInt("feedback", 1)
+        ProfileStorage.stagePackUpdates(firstAnswer, mapOf("active" to """{"step":1}"""))
+        assertTrue(firstAnswer.commit())
+        assertTrue(reopened.contains("packs"))
+        assertEquals("""{"active":{"step":1}}""", reopened.all["packs"])
+    }
+
     @Test fun largeRestoredProfileSupportsStartupChecksAndFullReads() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "large-migration-test-${UUID.randomUUID()}"

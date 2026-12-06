@@ -32,9 +32,7 @@ class VerificationFlowTest {
         val email = "verify-${UUID.randomUUID()}@example.test"
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity ->
-                    MainActivity::class.java.getDeclaredMethod("accountDialog").apply { isAccessible = true }.invoke(activity)
-                }
+                openAccountDialog()
                 onView(withText("Создать аккаунт")).inRoot(isDialog()).perform(click())
                 onView(withHint("Электронная почта")).inRoot(isDialog()).perform(replaceText(email))
                 onView(withHint("Пароль")).inRoot(isDialog()).perform(replaceText("Test-password-123"))

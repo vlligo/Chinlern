@@ -27,8 +27,8 @@ android {
         applicationId = "com.example.chinlern"
         minSdk = 24
         targetSdk = 37
-        versionCode = 15
-        versionName = "2.9.2"
+        versionCode = 17
+        versionName = "2.9.3"
         buildConfigField("String", "SYNC_PASSWORD_SHA256", "\"$syncVerifier\"")
 
         testInstrumentationRunner = "com.example.chinlern.SafeTestRunner"
@@ -41,6 +41,17 @@ android {
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
+        create("rustore") {
+            initWith(getByName("release"))
+            // Partial R8 optimization produces an inaccessible Kotlin superclass
+            // during AndroidX Startup when the Firebase dependencies are absent.
+            optimization { enable = false }
+            buildConfigField("String", "SYNC_PASSWORD_SHA256", "\"\"")
+        }
+    }
+    sourceSets {
+        getByName("debug").kotlin.directories.add("src/online/java")
+        getByName("release").kotlin.directories.add("src/online/java")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -48,11 +59,23 @@ android {
     }
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType("rustore")) { variant ->
+    variant.outputs.forEach {
+        it.versionCode.set(18)
+        it.versionName.set("2.9.3-rustore")
+    }
+}
+
+// The offline variant ships without Firebase resources or runtime dependencies.
+tasks.matching { it.name == "processRustoreGoogleServices" }.configureEach { enabled = false }
+
 dependencies {
     // BoM 35 requires Kotlin 2.4 metadata; AGP's bundled compiler is currently 2.2.
-    implementation(platform("com.google.firebase:firebase-bom:34.16.0"))
-    implementation("com.google.firebase:firebase-auth")
-    implementation("com.google.firebase:firebase-firestore")
+    for (configuration in listOf("debugImplementation", "releaseImplementation")) {
+        add(configuration, platform("com.google.firebase:firebase-bom:34.16.0"))
+        add(configuration, "com.google.firebase:firebase-auth")
+        add(configuration, "com.google.firebase:firebase-firestore")
+    }
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)

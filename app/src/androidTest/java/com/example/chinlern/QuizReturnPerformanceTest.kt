@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,9 +37,13 @@ class QuizReturnPerformanceTest {
             val words = (0 until 20).map { word -> seed.copy(id = "word$word", hanzi = "水${index / 4}-$word") }
             val engine = LearningEngine()
             val start = System.currentTimeMillis() - 10 * 86_400_000L
-            words.forEach { word -> repeat(4) { review ->
-                engine.answer(Task(word.id, Skill.WRITING), true, now = start + review * 86_400_000L)
-            } }
+            words.forEach { word ->
+                listOf(Skill.WRITING, Skill.CHARACTER_MEANING, Skill.CHARACTER_PINYIN).forEach { skill ->
+                    repeat(4) { review ->
+                        engine.answer(Task(word.id, skill), true, now = start + review * 86_400_000L)
+                    }
+                }
+            }
             val progress = JSONObject()
             engine.progress.forEach { (key, value) -> progress.put(key, ProgressCodec.write(value)) }
             packs.put("pack$index", JSONObject().put("name", "Pack $index")
@@ -47,10 +52,12 @@ class QuizReturnPerformanceTest {
         }
         val active = packs.getJSONObject("pack0")
         prefs.edit().putString("packs", packs.toString()).putString("activePack", "pack0")
+            .putString("syncBase", SyncSnapshot.encode(packs.keys().asSequence().associateWith { packs.getJSONObject(it).toString() }))
             .putString("words", active.getString("words")).putString("progress", active.getJSONObject("progress").toString())
             .putStringSet("selected", (0 until 20).map { "word$it" }.toSet())
             .putStringSet("practicePacks", (0 until 7).map { "pack$it" }.toSet())
             .putInt("step", active.getInt("step")).putInt("sharedWordsVersion", 1)
+            .putBoolean("equivalentGlossProgress", true).putBoolean("speakAfterAnswer", false)
             .putBoolean("onboardingDone", true).putString("route", "learn").commit()
     }
 
@@ -90,29 +97,48 @@ class QuizReturnPerformanceTest {
     @Test fun submittingAnAnswerShowsFeedbackOnTheNextFrameWithManyPacks() {
         fixture()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            repeat(4) { iteration ->
+            repeat(6) { iteration ->
+                val writing = iteration % 3 == 0
+                val correct = iteration % 3 != 2
+                val skill = if (writing) Skill.WRITING else Skill.CHARACTER_MEANING
+                val verdict = if (correct) "✓  Верно" else "Неверно"
+                lateinit var submit: TextView
+                var previousAttempts = 0
                 draw(scenario) { activity ->
                     val data = store(activity)
                     data.route = "quiz"
-                    data.writing = true
+                    data.writing = writing
                     data.clearQuestion()
-                    data.current = data.tasks()[iteration]
-                    data.revealed = true
+                    val task = data.tasks().filter { it.skill == skill }[iteration]
+                    data.current = task
+                    previousAttempts = data.studyEngine.peek(task).attempts
+                    data.revealed = writing
                     render(activity)
+                    val visible = views(activity.window.decorView).filter { it.isShown }
+                    if (!writing) {
+                        val word = data.studyWords.first { it.id == task.wordId }
+                        visible.filterIsInstance<EditText>().single()
+                            .setText(if (correct) word.meanings.first() else "заведомо неверный ответ")
+                    }
+                    submit = visible.filterIsInstance<TextView>().single {
+                        it.text == if (writing) "Помню" else "Проверить"
+                    }
                 }
                 var showedFeedback = false
                 val result = draw(scenario, onFrame = { activity ->
                     showedFeedback = views(activity.window.decorView).filterIsInstance<TextView>()
-                        .any { it.isShown && it.text == "✓  Верно" }
-                }) { activity ->
-                    val remember = views(activity.window.decorView).filterIsInstance<TextView>()
-                        .single { it.isShown && it.text == "Помню" }
-                    assertTrue(remember.performClick())
-                }
+                        .any { it.isShown && it.text == verdict }
+                }) { assertTrue(submit.performClick()) }
                 assertTrue("The answer frame must show feedback", showedFeedback)
-                scenario.onActivity { assertTrue(store(it).canIgnoreAnswer) }
-                android.util.Log.i("QuizReturnPerformance",
-                    "submit $iteration: handler=${result.first} ms, frame=${result.second} ms")
+                val timing = "$skill answer $iteration took ${result.first} ms in the click handler and ${result.second} ms to draw"
+                android.util.Log.i("QuizReturnPerformance", timing)
+                assertTrue(timing, result.first <= 200 && result.second <= 350)
+                scenario.onActivity {
+                    val data = store(it)
+                    assertEquals(correct, data.feedback)
+                    assertEquals(previousAttempts + 1, data.studyEngine.peek(requireNotNull(data.current)).attempts)
+                    assertTrue(data.canIgnoreAnswer)
+                }
             }
         }
     }

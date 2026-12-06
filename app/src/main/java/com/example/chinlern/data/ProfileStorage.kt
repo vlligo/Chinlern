@@ -16,6 +16,11 @@ import java.util.UUID
 object ProfileStorage {
     fun open(context: Context, name: String): SharedPreferences = Store(context.applicationContext, name)
 
+    /** Stage updated packs alongside the answer and its undo state in the same transaction. */
+    internal fun stagePackUpdates(editor: SharedPreferences.Editor, packs: Map<String, String>) {
+        (editor as Store.Editor).packUpdates.putAll(packs)
+    }
+
     // Keep the guest and recently used profiles warm across calls and Activity recreation.
     // Hold the cache lock during a read/write so eviction never closes an in-use database.
     private val connections = object : LruCache<String, SQLiteOpenHelper>(3) {
@@ -31,6 +36,10 @@ object ProfileStorage {
         }
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             error("Unsupported profile migration: $oldVersion -> $newVersion")
+        }
+        override fun onOpen(db: SQLiteDatabase) {
+            // The original library row remains the checkpoint until the next complete save.
+            db.execSQL("CREATE TABLE IF NOT EXISTS pack_updates (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)")
         }
     }
 
@@ -80,7 +89,7 @@ object ProfileStorage {
                 val values = db.compileStatement(readValueSql).use { statement ->
                     keys.associateWith { key ->
                         statement.bindString(1, key)
-                        decode(statement.simpleQueryForString())
+                        readState(db, key, statement.simpleQueryForString())
                     }.toMutableMap()
                 }
                 db.setTransactionSuccessful()
@@ -92,10 +101,28 @@ object ProfileStorage {
         // return it directly and leave the existing database format intact.
         private val readValueSql = "SELECT COALESCE((SELECT value FROM state WHERE key=?), '')"
 
+        private fun readState(db: SQLiteDatabase, key: String, encoded: String): Any? {
+            val checkpoint = encoded.takeIf(String::isNotEmpty)?.let(::decode)
+            if (key != "packs") return checkpoint
+            return db.rawQuery("SELECT id FROM pack_updates ORDER BY rowid", null).use { ids ->
+                if (!ids.moveToFirst()) return@use checkpoint
+                val packs = JSONObject(checkpoint as? String ?: "{}")
+                db.compileStatement("SELECT payload FROM pack_updates WHERE id=?").use { payload ->
+                    do {
+                        val id = ids.getString(0)
+                        payload.bindString(1, id)
+                        packs.put(id, JSONObject(payload.simpleQueryForString()))
+                    } while (ids.moveToNext())
+                }
+                packs.toString()
+            }
+        }
+
         private fun value(key: String): Any? = withConnection { helper ->
-            helper.readableDatabase.compileStatement(readValueSql).use { statement ->
+            val db = helper.readableDatabase
+            db.compileStatement(readValueSql).use { statement ->
                 statement.bindString(1, key)
-                statement.simpleQueryForString().takeIf { it.isNotEmpty() }?.let(::decode)
+                readState(db, key, statement.simpleQueryForString())
             }
         }
 
@@ -116,8 +143,9 @@ object ProfileStorage {
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) { listeners.add(listener) }
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) { listeners.remove(listener) }
         override fun edit(): SharedPreferences.Editor = Editor()
-        private inner class Editor : SharedPreferences.Editor {
+        inner class Editor : SharedPreferences.Editor {
             private val changes = linkedMapOf<String, Any?>()
+            val packUpdates = linkedMapOf<String, String>()
             private var clear = false
             override fun putString(key: String, value: String?) = apply { changes[key] = value }
             override fun putStringSet(key: String, values: MutableSet<String>?) = apply { changes[key] = values?.toSet() }
@@ -133,13 +161,26 @@ object ProfileStorage {
                     db.beginTransaction()
                     try {
                         if (clear) db.delete("state", null, null)
+                        if (clear || "packs" in changes) db.delete("pack_updates", null, null)
                         changes.forEach { (key, value) ->
                             if (value == null) db.delete("state", "key=?", arrayOf(key)) else put(db, key, encode(value))
+                        }
+                        if (packUpdates.isNotEmpty()) {
+                            // Keep "packs" visible to contains() and getAll() on a fresh profile.
+                            db.execSQL("INSERT OR IGNORE INTO state(key, value) VALUES(?, ?)", arrayOf("packs", encode("{}")))
+                            db.compileStatement("INSERT OR REPLACE INTO pack_updates(id, payload) VALUES(?, ?)").use { statement ->
+                                packUpdates.forEach { (id, payload) ->
+                                    statement.bindString(1, id)
+                                    statement.bindString(2, payload)
+                                    statement.executeInsert()
+                                }
+                            }
                         }
                         db.setTransactionSuccessful()
                     } finally { db.endTransaction() }
                 }
-                changes.keys.forEach { key -> listeners.toList().forEach { it.onSharedPreferenceChanged(this@Store, key) } }
+                val changedKeys = if (packUpdates.isEmpty()) changes.keys else changes.keys + "packs"
+                changedKeys.forEach { key -> listeners.toList().forEach { it.onSharedPreferenceChanged(this@Store, key) } }
                 true
             }
             // Durability is required before StudyStore advertises a saved review or a sync snapshot.

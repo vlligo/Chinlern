@@ -9,7 +9,10 @@ import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputLayout
+import org.hamcrest.Matchers.allOf
+import org.hamcrest.Matchers.anyOf
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,10 +21,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AccountDialogTest {
     @Test fun masksPasswordsAllowsRevealAndRequiresMatchingConfirmation() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                MainActivity::class.java.getDeclaredMethod("accountDialog").apply { isAccessible = true }.invoke(activity)
-            }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openAccountDialog()
             onView(withHint("Пароль")).inRoot(isDialog()).check { view, error ->
                 if (error != null) throw error
                 val input = view as EditText
@@ -47,4 +48,12 @@ class AccountDialogTest {
             onView(withText("Отмена")).inRoot(isDialog()).perform(click())
         }
     }
+}
+
+internal fun openAccountDialog() {
+    onView(anyOf(
+        withContentDescription("Настройки"),
+        allOf(withText("Настройки"), isAssignableFrom(MaterialButton::class.java))
+    )).perform(click())
+    onView(withText("Войти / создать аккаунт")).perform(scrollToLibraryControl(), click())
 }

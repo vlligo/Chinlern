@@ -38,9 +38,10 @@ class SentencePracticeTest {
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                SentencePractice(activity, library, { audio.add(it) }, { audio.add("stop") },
-                    { dialog, dismissed -> dialog.setOnDismissListener { dismissed() } })
-                    .show(document, 0, { error("Unexpected jump") }, { error("Unexpected recall") })
+                SentencePractice(activity, library) { dialog, dismissed ->
+                    dialog.setOnDismissListener { dismissed() }
+                }.show(document, 0, { error("Unexpected jump") }, { error("Unexpected recall") },
+                    { audio.add(it.quote) }, { audio.add("stop") })
             }
             onView(withContentDescription("Предыдущее предложение")).inRoot(isDialog()).check(matches(not(isEnabled())))
             val arrows = arrowLocations()

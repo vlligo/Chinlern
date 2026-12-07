@@ -28,23 +28,28 @@ internal object ReaderSentences {
 
     fun forRecall(text: String): List<ReaderWords.Span> {
         val characters = characters(text)
-        return spans(text).flatMap { sentence ->
-            if (sentence.end - sentence.start <= TextRecall.MAX_LENGTH) {
-                listOf(sentence)
-            } else {
-                buildList {
-                    var start = sentence.start
-                    while (start < sentence.end) {
-                        val limit = minOf(sentence.end, start + TextRecall.MAX_LENGTH)
-                        val end = if (characters.isBoundary(limit)) limit else characters.preceding(limit)
-                        if (end <= start) {
-                            start = characters.following(start)
-                            continue
-                        }
-                        if (hasWords(text, start, end)) add(ReaderWords.Span(start, end))
-                        start = end
-                    }
+        return spans(text).flatMap { split(text, it, TextRecall.MAX_LENGTH, characters) }
+    }
+
+    fun playbackParts(text: String, span: ReaderWords.Span): List<ReaderWords.Span> {
+        val limit = 400
+        if (span.end - span.start <= limit) return listOf(span)
+        return split(text, span, limit, characters(text))
+    }
+
+    private fun split(text: String, span: ReaderWords.Span, limit: Int, characters: BreakIterator): List<ReaderWords.Span> {
+        if (span.end - span.start <= limit) return listOf(span)
+        return buildList {
+            var start = span.start
+            while (start < span.end) {
+                val boundary = minOf(span.end, start + limit)
+                val end = if (characters.isBoundary(boundary)) boundary else characters.preceding(boundary)
+                if (end <= start) {
+                    start = characters.following(start)
+                    continue
                 }
+                if (hasWords(text, start, end)) add(ReaderWords.Span(start, end))
+                start = end
             }
         }
     }

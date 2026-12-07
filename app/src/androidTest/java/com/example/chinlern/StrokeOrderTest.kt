@@ -8,10 +8,10 @@ import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
-import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.action.GeneralSwipeAction
 import androidx.test.espresso.action.Swipe
 import androidx.test.espresso.action.Press
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -368,23 +368,23 @@ class StrokeOrderTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var before = ""
             scenario.onActivity { activity ->
-                val data = MainActivity::class.java.getDeclaredField("store").apply { isAccessible = true }.get(activity) as StudyStore
+                val data = activity.store
                 val word = data.words.first { it.id == "water" }
                 data.onboardingDone = true; data.writing = true; data.introduce(word)
                 data.route = "quiz"; data.current = Task(word.id, Skill.WRITING)
                 data.strokes = drawing; data.revealed = false; data.feedback = null; data.save()
                 before = data.studyEngine.peek(data.current!!).toString()
-                MainActivity::class.java.getDeclaredMethod("render").apply { isAccessible = true }.invoke(activity)
+                activity.render()
             }
+            onView(withText("Порядок черт")).check(doesNotExist())
             onView(withText("Показать ответ")).perform(click())
-            onView(withContentDescription("Ещё")).perform(click())
-            onView(withText("Порядок черт")).perform(scrollTo(), click())
+            onView(withText("Порядок черт")).check(matches(isCompletelyDisplayed())).perform(click())
             ready(); tap("next")
             awaitJs("document.getElementById('status').textContent === 'Черта 1 из 4'")
             onView(withContentDescription("Закрыть порядок черт")).perform(click())
             onView(withText("Помню")).check(matches(isDisplayed()))
             scenario.onActivity { activity ->
-                val store = MainActivity::class.java.getDeclaredField("store").apply { isAccessible = true }.get(activity) as StudyStore
+                val store = activity.store
                 assertEquals(drawing, store.strokes)
                 assertTrue(store.revealed)
                 assertEquals(before, store.studyEngine.peek(store.current!!).toString())

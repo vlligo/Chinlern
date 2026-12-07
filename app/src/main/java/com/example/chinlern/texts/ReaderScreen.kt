@@ -45,7 +45,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
 import androidx.core.widget.NestedScrollView
+import com.example.chinlern.Pronunciation
 import com.example.chinlern.R
+import com.example.chinlern.StudyStore
+import com.example.chinlern.Word
 import com.example.chinlern.StudyLayout
 import com.example.chinlern.VocabularyLookup
 import com.example.chinlern.WordDetailsSheet
@@ -63,6 +66,8 @@ internal class ReaderScreen(
     private val dictionary: OfflineDictionary,
     private val vocabulary: () -> VocabularyLookup,
     private val details: ReaderWordSheet,
+    store: StudyStore,
+    voice: Pronunciation,
     private val memorize: (TextLibrary.Selection) -> Unit,
     private val practiceSentences: (ReaderScreen) -> Unit,
     private val track: (Dialog) -> Unit,
@@ -81,7 +86,13 @@ internal class ReaderScreen(
     private val passageFrame = FrameLayout(context)
     private val wordAnchor = View(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
     private var wordMenu: PopupMenu? = null
+    private val sentences by lazy { ReaderSentences.spans(document.text) }
+    val audio = ReaderAudio(context, store, voice, document.text, ::prepareHanping, track, ::followAudio)
     private val sentenceTranslations = document.sentenceTranslations
+    private var translatedSentence: TextLibrary.SentenceTranslation? = null
+    private val playTranslationSentence = ReadingUi.icon(context, R.drawable.ic_speaker, "Слушать предложение") {
+        translatedSentence?.let { audio.playSelection(library.select(document, it.start, it.end)) }
+    }
     private val translationText = ReadingUi.text(context, "", 17f).apply {
         setPadding(dp(14), dp(8), dp(18), dp(8))
         setTextIsSelectable(true)
@@ -100,6 +111,7 @@ internal class ReaderScreen(
             }
         }.apply { addView(translationText, MATCH_PARENT, WRAP_CONTENT) }.withDragScrollbar(),
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(playTranslationSentence, dp(48), dp(48))
         addView(ReadingUi.icon(context, R.drawable.ic_close, "Скрыть перевод", ::hideSentenceTranslation), dp(48), dp(48))
     }
     private val boundaries = BreakIterator.getCharacterInstance().run {
@@ -155,6 +167,7 @@ internal class ReaderScreen(
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
             marginStart = dp(8); marginEnd = dp(8)
         })
+        toolbar.addView(ReadingUi.icon(context, R.drawable.ic_speaker, "Проигрыватель текста", audio::show), dp(48), dp(48))
         toolbar.addView(ReadingUi.icon(context, R.drawable.ic_text_size, "Настройки чтения", ::showTypography), dp(48), dp(48))
         toolbar.addView(ReadingUi.icon(context, R.drawable.ic_list_more, "Действия с текстом") {
             val menu = listOf(
@@ -267,6 +280,7 @@ internal class ReaderScreen(
         }
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateIndicator() }
         page.addView(scroll.withDragScrollbar(), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        page.addView(audio.view, MATCH_PARENT, WRAP_CONTENT)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(page)
         dialog.window?.let { window ->
@@ -292,6 +306,8 @@ internal class ReaderScreen(
         val index = sentenceTranslations.binarySearchBy(offset) { it.start }
         val sentence = sentenceTranslations.getOrNull(if (index < 0) -index - 2 else index)
             ?.takeIf { offset < it.end }
+        translatedSentence = sentence
+        playTranslationSentence.visibility = if (sentence == null) View.GONE else View.VISIBLE
         passage.sentenceHighlight = sentence?.let { ReaderWords.Span(it.start, it.end) }
         translationText.text = sentence?.translation ?: "Перевода для этого предложения нет."
         (translationText.parent as View).scrollTo(0, 0)
@@ -299,6 +315,7 @@ internal class ReaderScreen(
     }
 
     private fun hideSentenceTranslation() {
+        translatedSentence = null
         translationRow.visibility = View.GONE
         passage.sentenceHighlight = null
     }
@@ -336,6 +353,18 @@ internal class ReaderScreen(
                 copy(selection())
                 true
             }
+            if (wordAt(offset) != null) {
+                menu.add("Слушать слово").setIcon(R.drawable.ic_speaker).setOnMenuItemClickListener {
+                    audio.playSelection(selection())
+                    true
+                }
+            }
+            sentenceAt(offset)?.let { sentence ->
+                menu.add("Слушать предложение").setIcon(R.drawable.ic_speaker).setOnMenuItemClickListener {
+                    audio.playSelection(sentence)
+                    true
+                }
+            }
             menu.add("Подробнее").setIcon(R.drawable.ic_reader_info).setOnMenuItemClickListener {
                 openingDetails = true
                 val selected = selection()
@@ -351,6 +380,47 @@ internal class ReaderScreen(
         wordMenu = menu
         menu.show()
         return true
+    }
+
+    private fun sentenceAt(offset: Int): TextLibrary.Selection? {
+        val index = sentences.binarySearchBy(offset) { it.start }
+        val span = sentences.getOrNull(if (index < 0) -index - 2 else index)?.takeIf { offset < it.end }
+        return span?.let { library.select(document, it.start, it.end) }
+    }
+
+    private fun prepareHanping(span: ReaderWords.Span, ready: (Word?) -> Unit) {
+        val current = annotations
+        val snapshot = vocabulary()
+        val overrides = choices
+        worker.execute {
+            val readings = current ?: ReaderAnnotations.load(document, boundaries, snapshot, dictionary)
+            val word = ReaderSpeech.hanping(document.text, span, readings) { annotation ->
+                val selected = overrides[annotation.span] ?: annotation.ruby
+                val automatic = annotation.numbered
+                when {
+                    selected.isNullOrBlank() || selected == "?" -> null
+                    selected == annotation.ruby && !automatic.isNullOrBlank() -> automatic
+                    else -> {
+                        val form = document.text.substring(annotation.span.start, annotation.span.end)
+                        AnnotatedText.numbered(selected).takeIf { it.isNotBlank() }
+                            ?: snapshot.exact(form).firstOrNull { ReaderSpeech.matches(selected, it.word.numbered) }?.word?.numbered
+                            ?: runCatching { dictionary.exact(form) }.getOrDefault(emptyList())
+                                .firstOrNull { ReaderSpeech.matches(selected, it.pinyin) }?.pinyin
+                    }
+                }
+            }
+            handler.post { if (!finished) ready(word) }
+        }
+    }
+
+    private fun followAudio(span: ReaderWords.Span?) {
+        passage.audioHighlight = span
+        if (span == null) return
+        val layout = passage.layout ?: return
+        val y = passageTextTop() + layout.getLineTop(layout.getLineForOffset(span.start))
+        if (y < scroll.scrollY || y >= scroll.scrollY + scroll.height - dp(48)) {
+            scroll.smoothScrollTo(0, y - dp(12))
+        }
     }
 
     private fun copy(selection: TextLibrary.Selection) {
@@ -531,7 +601,11 @@ internal class ReaderScreen(
                 if (inlinePinyin) renderPassage()
             }
         } else null
-        details.open(selection, reading, note, { current ->
+        val auto = annotations?.let { list ->
+            list.getOrNull(list.binarySearchBy(span.start) { it.span.start })?.takeIf { it.span == span }?.numbered
+        }
+        val sentence = sentenceAt(selection.start)?.takeIf { it.quote != selection.quote }
+        details.open(selection, reading, note, auto.orEmpty(), audio::playWord, sentence, audio::playSelection, { current ->
             pendingTap = null
             adjust(current) { changed -> openSelection(changed) }
         }) {
@@ -743,6 +817,7 @@ internal class ReaderScreen(
         if (finished) return
         savePosition()
         finished = true
+        audio.stop()
         wordMenu?.dismiss()
         details.close()
         worker.shutdownNow()
@@ -767,6 +842,8 @@ internal class ReaderScreen(
         var tap: (Int) -> Unit = {}
         var longPress: (Int, Float, Float) -> Boolean = { _, _, _ -> false }
         var sentenceHighlight: ReaderWords.Span? = null
+            set(value) { field = value; invalidate() }
+        var audioHighlight: ReaderWords.Span? = null
             set(value) { field = value; invalidate() }
         var highlight: ReaderWords.Span? = null
             set(value) { field = value; invalidate() }
@@ -864,10 +941,11 @@ internal class ReaderScreen(
 
         override fun onDraw(canvas: Canvas) {
             val layout = layout
-            if (layout != null && (sentenceHighlight != null || highlight != null)) {
+            if (layout != null && (sentenceHighlight != null || audioHighlight != null || highlight != null)) {
                 canvas.save()
                 canvas.translate(totalPaddingLeft.toFloat(), totalPaddingTop.toFloat())
                 sentenceHighlight?.let { drawHighlight(canvas, layout, it, sentenceColor) }
+                audioHighlight?.let { drawHighlight(canvas, layout, it, wordColor) }
                 highlight?.let { drawHighlight(canvas, layout, it, wordColor) }
                 canvas.restore()
             }

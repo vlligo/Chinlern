@@ -326,7 +326,16 @@ class MainActivity : AppCompatActivity() {
         pendingListening?.let { window.decorView.removeCallbacks(it) }; pendingListening = null
         // Hanping briefly opens an external activity. Do not replay again on its return.
         if (::store.isInitialized && store.audioProvider != "hanping") lastListeningPrompt = null
-        super.onPause(); if (::store.isInitialized) store.save(); accountSync.pause(); if (::voice.isInitialized) voice.stop()
+        readerDialogs?.pauseAudioPreparation()
+        super.onPause()
+        if (::store.isInitialized) store.save()
+        accountSync.pause()
+        if (::voice.isInitialized) voice.onActivityPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (::voice.isInitialized) voice.stop()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -1410,12 +1419,15 @@ class MainActivity : AppCompatActivity() {
                     val pad = WritingGrid(this, word.hanzi.codePointCount(0, word.hanzi.length), store.strokes) { store.strokes = it; store.saveDraft() }
                     if (!tablet && store.revealed) response.add(label("${word.writtenForms.joinToString(" / ")}   ${word.pinyin}", 32f, jade, true), 6)
                     response.add(pad, if (tablet) 12 else 4)
-                    quizActions.add(button("Очистить поле") { pad.clear() }, 4)
+                    val clear = button("Очистить поле") { pad.clear() }
                     response.add(label("Написание оцениваете вы сами.", 13f, muted), 10)
-                    if (!store.revealed) quizActions.add(button("Показать ответ", true) { store.revealed = true; render() }, 14)
-                    else {
+                    if (!store.revealed) {
+                        quizActions.add(clear, 4)
+                        quizActions.add(button("Показать ответ", true) { store.revealed = true; render() }, 14)
+                    } else {
                         if (tablet) response.add(label("${word.writtenForms.joinToString(" / ")}   ${word.pinyin}", 38f, jade), 18)
                         response.add(label(word.hint, 15f, muted), 6)
+                        quizActions.quizButtonRow(listOf(clear, button("Порядок черт") { strokeOrder(word) }))
                         quizActions.quizButtonRow(listOf(button("Не помню") { submit(false) }, button("Помню", true) { submit(true) }))
                     }
                 }
@@ -2868,10 +2880,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun reader(): ReaderDialogs {
         readerDialogs?.close()
-        return ReaderDialogs(this, store, { word ->
-            voice.play(word, store.audioProvider, store.slowAudio)?.let(::toast)
-        }, { sentence -> voice.playText(sentence, store.slowAudio)?.let(::toast) },
-            voice::stop, ::strokeOrder, { selection, prefill, save ->
+        return ReaderDialogs(this, store, voice, ::strokeOrder, { selection, prefill, save ->
             editWord(null, selection.quote, selection.sentence, prefill, save)
         }, ::render).also { readerDialogs = it }
     }

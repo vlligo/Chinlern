@@ -103,37 +103,42 @@ class ExtraStudyTest {
         assertEquals(0, store.dailyNewWords)
     }
 
-    @Test fun duePlanTasksInterruptNewWordsOutsideTheDailyBudget() {
+    @Test fun newWordsSkipDueReviewsAndCountEquivalentCardsAcrossPacksOnce() {
         var now = System.currentTimeMillis()
         var store = StudyStore(context, clock = { now })
         store.dailyNewWords = 0
-        store.audioEnabled = false
-        val first = store.selectedStudyWords.first()
-        val second = store.selectedStudyWords[1]
+        val originalPack = store.activePackId
+        val (first, second, fresh) = store.selectedStudyWords
         store.introduce(first)
         store.introduce(second)
-        val firstReview = Task(first.id, Skill.CHARACTER_MEANING)
-        val nextReview = Task(second.id, Skill.CHARACTER_MEANING)
-        val planned = store.extraStudyTasks(newWords = false)
-        planned.forEach { store.studyEngine.state(it).apply { attempts = 1; due = now + Fsrs.DAY } }
-        store.studyEngine.state(firstReview).due = now
-        store.studyEngine.state(nextReview).due = now + 1_000
-        assertTrue(store.extraStudyOptions().hasDue)
-        assertFalse(store.beginExtraStudy(newWords = false))
-        assertTrue(store.beginExtraStudy(newWords = true))
+        store.engine.state(Task(first.id, Skill.WRITING)).apply { attempts = 1; due = now }
+        store.engine.state(Task(second.id, Skill.WRITING)).apply { attempts = 1; due = now + 1_000 }
+        store.selected.retainAll(setOf(first.id, second.id, fresh.id))
+        store.importPack("Equivalent cards", listOf(
+            first.copy(id = "familiar-copy", meanings = first.meanings + "водичка"),
+            fresh.copy(id = "fresh-copy", meanings = fresh.meanings + "другое толкование")
+        ))
+        store.choosePracticePacks(setOf(originalPack, store.activePackId))
+        val options = store.extraStudyOptions(writing = true)
+        assertTrue(options.hasDue)
+        val chosen = options.fresh.single()
+        assertEquals(fresh.hanzi, store.studyWords.single { it.id == chosen.wordId }.hanzi)
+        assertTrue(store.beginExtraStudy(newWords = true, writing = true))
         store.nextQuestion()
-        assertEquals(firstReview, store.current)
+        assertEquals(chosen, store.current)
         store.recordAnswer(true)
 
         now += 1_000
         store = StudyStore(context, clock = { now })
         store.nextQuestion()
-        assertEquals(nextReview, store.current)
-        store.recordAnswer(true)
-        store.nextQuestion()
-        val newWord = store.studyWords.single { it.id == store.current!!.wordId }
-        assertTrue(store.needsPreview(newWord))
+        assertNull(store.current)
+        assertTrue(store.sessionFinished)
         assertEquals(0, store.dailyNewWords)
+        store.leaveSession()
+        assertTrue(store.extraStudyTasks(newWords = true, writing = true).isEmpty())
+        val reviewForms = store.studyEngine.dueSchedule(store.tasks()).filterValues { it <= now }.keys
+            .map { task -> store.studyWords.single { it.id == task.wordId }.hanzi }.toSet()
+        assertEquals(setOf(first.hanzi, second.hanzi), reviewForms)
     }
 
     @Test fun familiarPracticeRepeatsAnEarlierMistakeWhenItsPlanReviewBecomesDue() {
@@ -322,9 +327,9 @@ class ExtraStudyTest {
             onView(withText("Занятие завершено")).check(matches(isDisplayed()))
             scenario.onActivity { screenshot(it, "extra-study-results.png") }
             onView(withText("Учить ещё: 5 новых слов")).perform(scrollToPracticeControl(), click())
-            onView(withText("Новое слово")).check(doesNotExist())
+            onView(withText("Новое слово")).check(matches(isDisplayed()))
             val reopened = StudyStore(context)
-            assertEquals(introducedWordId, reopened.current?.wordId)
+            assertNotEquals(introducedWordId, reopened.current?.wordId)
             assertEquals(0, reopened.dailyNewWords)
         }
     }

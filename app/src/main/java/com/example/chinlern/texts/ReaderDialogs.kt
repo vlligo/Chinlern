@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.widget.*
 import androidx.core.widget.NestedScrollView
 import com.example.chinlern.ExternalDictionary
+import com.example.chinlern.Pronunciation
 import com.example.chinlern.R
 import com.example.chinlern.WordCardUi
 import com.example.chinlern.WordCardUi.append
@@ -29,9 +30,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 internal class ReaderDialogs(
     private val context: Activity,
     private val store: StudyStore,
-    private val play: (Word) -> Unit,
-    playSentence: (String) -> Unit,
-    stopAudio: () -> Unit,
+    private val voice: Pronunciation,
     private val strokeOrder: (Word) -> Unit,
     private val editCard: (TextLibrary.Selection, WordDraft, (Word, () -> Unit) -> Unit) -> Dialog,
     private val libraryChanged: () -> Unit
@@ -45,7 +44,7 @@ internal class ReaderDialogs(
     private var closed = false
     private var snapshot: VocabularyLookup? = null
     private val recall = TextRecallDialogs(context, library, store.textRecall, ::track)
-    private val sentencePractice = SentencePractice(context, library, playSentence, stopAudio, ::track)
+    private val sentencePractice = SentencePractice(context, library, ::track)
 
     private fun vocabulary() = snapshot ?: store.vocabularyLookup().also { snapshot = it }
     private fun track(dialog: Dialog) = track(dialog) {}
@@ -67,6 +66,7 @@ internal class ReaderDialogs(
 
     fun currentReading() = screen?.let { it.document to it.offset() }
     fun savePosition() { screen?.savePosition() }
+    fun pauseAudioPreparation() { screen?.audio?.pausePreparation() }
     fun restore(id: String, revision: Int, offset: Int, revisionId: String? = null) {
         library.revision(id, revision, revisionId)?.let { read(it, offset) }
     }
@@ -324,7 +324,7 @@ internal class ReaderDialogs(
                 .setPositiveButton("Удалить") { _, _ -> screen?.close(); library.delete(document); library() }
                 .setNegativeButton("Отмена", null).show())
         }
-        val details = ReaderWordSheet(context, listOf(russianDictionary, dictionary), ::vocabulary, play, strokeOrder, { quote, pleco ->
+        val details = ReaderWordSheet(context, listOf(russianDictionary, dictionary), ::vocabulary, strokeOrder, { quote, pleco ->
             ExternalDictionary(context).lookup(quote, pleco)?.let(::toast)
         }, { selected, entry ->
             try {
@@ -332,8 +332,12 @@ internal class ReaderDialogs(
                 toast("Контекст сохранён · ${entry.packName}")
             } catch (error: Exception) { toast(error.message ?: "Не удалось сохранить контекст.") }
         }, ::addWord, ::track)
-        val reader = ReaderScreen(context, library, document, dictionary, ::vocabulary, details, recall::add,
-            { active -> sentencePractice.show(active.document, active.offset(), active::jumpTo, active::memorizeSentence) },
+        val reader = ReaderScreen(context, library, document, dictionary, ::vocabulary, details, store, voice, recall::add,
+            { active ->
+                active.audio.stop()
+                sentencePractice.show(active.document, active.offset(), active::jumpTo, active::memorizeSentence,
+                    active.audio::playSelection, active.audio::stop)
+            },
             ::track) { previous, back ->
             if (screen === previous) screen = null
             if (back && !closed) library()

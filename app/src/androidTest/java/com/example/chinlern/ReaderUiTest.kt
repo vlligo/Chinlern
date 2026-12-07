@@ -14,6 +14,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReaderUiTest {
+    @Test fun audioPlayerNavigatesAndRemembersTheVoiceChoice() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ProfileStorage.open(context, "chinlearn_v1").edit().clear().commit()
+        val store = StudyStore(context)
+        store.route = "words"
+        store.audioProvider = "system"
+        store.save()
+        val document = store.textLibrary.save("Audio player fixture", "你好！水。")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("Мои тексты")).perform(scrollToLibraryControl(), click())
+            onView(withText(document.title)).perform(click())
+            onView(withContentDescription("Проигрыватель текста")).perform(click())
+            onView(withText("Предложение 1 из 2")).check(matches(isDisplayed()))
+            onView(withContentDescription("Следующее предложение")).perform(click())
+            onView(withText("Предложение 2 из 2")).check(matches(isDisplayed()))
+            onView(withContentDescription("Остановить")).perform(click())
+            onView(withText("Предложение 1 из 2")).check(matches(isDisplayed()))
+            onView(withText("Системный голос")).perform(click())
+            onView(withText("Hanping")).perform(click())
+            onView(withText("Применить")).perform(click())
+            onView(withText("Hanping")).check(matches(isDisplayed()))
+            onView(withContentDescription("Скрыть проигрыватель")).perform(click())
+            onView(withContentDescription("Проигрыватель текста")).perform(click())
+            onView(withText("Hanping")).check(matches(isDisplayed()))
+        }
+        assertEquals("hanping", StudyStore(context).audioProvider)
+    }
+
     @Test fun pastedTextPersistsAndReadingDoesNotChangeLearning() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         ProfileStorage.open(context, "chinlearn_v1").edit().clear().commit()

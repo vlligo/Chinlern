@@ -5,7 +5,7 @@ import com.example.chinlern.dictionary.Pinyin
 /** Offsets refer to the original passage, including any supplementary characters. */
 internal object ReaderWords {
     data class Span(val start: Int, val end: Int)
-    data class Annotation(val span: Span, val ruby: String?)
+    data class Annotation(val span: Span, val ruby: String?, val numbered: String? = null)
 
     fun annotate(
         text: String,
@@ -22,7 +22,7 @@ internal object ReaderWords {
         val automatic = mutableMapOf<String, String>()
         val marked = mutableMapOf<String, String>()
         return spans.map { span ->
-            supplied[span]?.let { return@map Annotation(span, it) }
+            supplied[span]?.let { return@map Annotation(span, AnnotatedText.display(it), AnnotatedText.numbered(it)) }
             val form = text.substring(span.start, span.end)
             val choices = readingsByForm.getOrPut(form) {
                 buildMap { lexicon[form].orEmpty().forEach { numbered -> getOrPut(Pinyin.readingKey(numbered)) { numbered } } }
@@ -38,7 +38,7 @@ internal object ReaderWords {
                     }
                 }
             }
-            Annotation(span, reading?.let { marked.getOrPut(it) { Pinyin.marked(it) } })
+            Annotation(span, reading?.let { marked.getOrPut(it) { Pinyin.marked(it) } }, reading)
         }
     }
 

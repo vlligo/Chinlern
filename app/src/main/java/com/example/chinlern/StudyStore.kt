@@ -374,8 +374,11 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         val selection = selectedStudyWords
         val source = selectionEngine
         val available = availableTasks(selection, source, writing)
-        val freshIds = selection.asSequence().filter { needsPreview(it, source) }.map { it.id }.toSet()
-        val batch = freshIds.take(5).toSet()
+        val unseen = selection.filter { needsPreview(it, source) }
+        val freshIds = unseen.map { it.id }.toSet()
+        val availableIds = available.map { it.wordId }.toSet()
+        val batch = unseen.asSequence().filter { it.id in availableIds }
+            .distinctBy(::progressIdentity).take(5).map { it.id }.toSet()
         val fresh = mutableListOf<Task>()
         val familiar = mutableListOf<Task>()
         for (task in available) {
@@ -812,8 +815,9 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         val words = studyWords
         val source = studyEngine
         if (extraStudy && focus != null) {
-            val plannedWords = words.asSequence().filterNot { needsPreview(it, source) }.map { it.id }.toSet()
             val available = availableTasks(words, source, writing)
+            if (sessionUsesSchedule) return available.filter { it.key in focus }
+            val plannedWords = words.asSequence().filterNot { needsPreview(it, source) }.map { it.id }.toSet()
             if (plannedWords.size == words.size) return available
             return available.filter { it.wordId in plannedWords || it.key in focus }
         }
@@ -858,8 +862,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             session.getJSONArray("tasks").strings().firstNotNullOfOrNull(byKey::get)
         } else {
             val source = studyEngine
-            val extraNewTasks = if (extra && sessionUsesSchedule) focus.orEmpty() else emptySet()
-            source.next(candidates, now = clock(), extraNewTasks = extraNewTasks)
+            source.next(candidates, now = clock())
                 ?: if (manualDrill) source.nextEarlyReview(if (extra) earlyCandidates() else candidates) else null
         }
         if (current == null && shortSession) session.put("finished", true)

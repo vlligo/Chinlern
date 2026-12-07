@@ -24,15 +24,15 @@ import com.example.chinlern.withDragScrollbar
 internal class SentencePractice(
     private val context: Context,
     private val library: TextLibrary,
-    private val play: (String) -> Unit,
-    private val stopAudio: () -> Unit,
     private val track: (Dialog, () -> Unit) -> Unit
 ) {
     fun show(
         document: TextLibrary.Document,
         offset: Int,
         jumpTo: (TextLibrary.Selection) -> Unit,
-        memorize: (TextLibrary.Selection) -> Unit
+        memorize: (TextLibrary.Selection) -> Unit,
+        play: (TextLibrary.Selection) -> Unit,
+        stopAudio: () -> Unit
     ) {
         val title = R.string.reader_sentence_practice
         val spans = ReaderSentences.spans(document.text)
@@ -83,7 +83,7 @@ internal class SentencePractice(
                 context.dp(48), context.dp(48))
             addView(ReadingUi.title(context, context.getString(title), 22f),
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = context.dp(8) })
-            addView(ReadingUi.icon(context, R.drawable.ic_speaker, "Прослушать") { play(selection().quote) },
+            addView(ReadingUi.icon(context, R.drawable.ic_speaker, "Прослушать") { play(selection()) },
                 context.dp(48), context.dp(48))
         }
         page.addView(StudyLayout.centered(header, 680).apply { setBackgroundColor(barColor) }, MATCH_PARENT, WRAP_CONTENT)

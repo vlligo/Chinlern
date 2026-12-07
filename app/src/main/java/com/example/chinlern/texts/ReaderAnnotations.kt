@@ -24,7 +24,7 @@ internal object ReaderAnnotations {
         val byInitial = personal.entries.groupBy {
             String(Character.toChars(it.key.codePointAt(0)))
         }.mapValues { (_, entries) -> entries.associate { it.key to it.value } }
-        val supplied = document.wordNotes.associate { it.span to AnnotatedText.display(it.pinyin) }
+        val supplied = document.wordNotes.associate { it.span to it.pinyin }
         return runCatching {
             val key = Key(document, dictionary.version, personal)
             cache.get(key) ?: dictionary.withReadings { read, exact ->

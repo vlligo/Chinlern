@@ -34,7 +34,6 @@ internal class ReaderWordSheet(
     private val context: Context,
     private val dictionaries: List<OfflineDictionary>,
     private val vocabulary: () -> VocabularyLookup,
-    private val play: (Word) -> Unit,
     private val strokeOrder: (Word) -> Unit,
     private val external: (String, Boolean) -> Unit,
     private val saveContext: (TextLibrary.Selection, VocabularyLookup.Entry) -> Unit,
@@ -53,6 +52,8 @@ internal class ReaderWordSheet(
 
     fun open(
         selected: TextLibrary.Selection, occurrence: OccurrenceReading?, note: TextLibrary.WordNote?,
+        automatic: String, play: (Word) -> Unit, sentence: TextLibrary.Selection?,
+        playSentence: (TextLibrary.Selection) -> Unit,
         adjust: (TextLibrary.Selection) -> Unit, dismissed: () -> Unit
     ) {
         selection = selected
@@ -68,6 +69,13 @@ internal class ReaderWordSheet(
         }
 
         val quote = selected.quote
+        var readings = emptyList<Word>()
+        fun currentVoice(): Word {
+            val chosen = occurrence?.current()
+            val found = if (chosen == null) null else readings.firstOrNull { ReaderSpeech.matches(chosen, it.numbered) }
+            val numbered = found?.numbered ?: automatic.ifBlank { readings.singleOrNull()?.numbered.orEmpty() }
+            return Word("", quote, "", numbered, emptyList(), emptyList())
+        }
         val authored = column()
         val readingActions = column()
         val results = column()
@@ -89,6 +97,7 @@ internal class ReaderWordSheet(
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(ReadingUi.icon(context, R.drawable.ic_speaker, "Слушать выделенное") { play(currentVoice()) }, dp(48), dp(48))
         header.addView(ReadingUi.icon(context, R.drawable.ic_close, "Закрыть", dialog::dismiss), dp(48), dp(48))
         val actions = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -160,7 +169,14 @@ internal class ReaderWordSheet(
             isEnabled = false
         }
         actions.addView(add, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4) })
-        if (selected.sentence != quote) content.label(selected.sentence, 15f, maxLines = 4, color = WordCardUi.muted)
+        if (sentence != null) {
+            val preview = ReadingUi.text(context, sentence.quote, 15f, muted = true).apply {
+                maxLines = 4
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            content.append(WordCardUi.titleRow(preview,
+                ReadingUi.icon(context, R.drawable.ic_speaker, "Слушать предложение") { playSentence(sentence) }))
+        }
         content.action("Открыть во внешнем словаре") {
             track(ScrollableDialogBuilder(context).setTitle("Открыть в словаре")
                 .setItems(arrayOf("Pleco", "Hanping")) { _, which -> external(quote, which == 0) }.show())
@@ -197,7 +213,7 @@ internal class ReaderWordSheet(
                             emptyList(), emptyList(), alternatives = forms.drop(1))
                         val card = WordCardUi.surface(context)
                         if (forms.size > 1) card.append(ReadingUi.title(context, forms.joinToString(" / ")))
-                        card.showReading(voice, readingLabel(reading))
+                        card.showReading(voice.copy(hanzi = quote), readingLabel(reading), play)
                         saved.forEach { entry ->
                             card.label(entry.packName, 14f, color = WordCardUi.muted)
                             card.label(entry.word.meanings.joinToString("\n"), 17f)
@@ -227,6 +243,7 @@ internal class ReaderWordSheet(
                     entries.filter { it.pinyin.isNotBlank() }.map { entry ->
                     Word("", quote, Pinyin.marked(entry.pinyin), entry.pinyin, emptyList(), emptyList(), "")
                 }).distinctBy { Pinyin.readingKey(it.numbered) }
+                readings = pronunciations.filter { it.numbered.isNotBlank() }
                 suppliedVoice()?.let { word ->
                     val inResults = entries.any { dictionaryReadingKey(it.pinyin) == dictionaryReadingKey(word.numbered) } ||
                         personalMatches.any { dictionaryReadingKey(it.word.dictionaryReading()) == dictionaryReadingKey(word.numbered) }
@@ -249,7 +266,7 @@ internal class ReaderWordSheet(
         setPadding(0, dp(3), 0, dp(4))
     }
 
-    private fun LinearLayout.showReading(word: Word, reading: String) {
+    private fun LinearLayout.showReading(word: Word, reading: String, play: (Word) -> Unit) {
         if (word.dictionaryReading().isBlank()) {
             label(reading, 20f)
         } else {

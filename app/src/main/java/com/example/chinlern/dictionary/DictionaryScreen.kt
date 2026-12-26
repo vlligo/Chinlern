@@ -20,7 +20,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
@@ -32,6 +31,7 @@ import com.example.chinlern.Word
 import com.example.chinlern.WordCardUi
 import com.example.chinlern.WordDetailsSheet
 import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.enableStudyEdgeToEdge
 import com.example.chinlern.withDragScrollbar
 import com.google.android.material.textfield.TextInputEditText
 import java.util.concurrent.LinkedBlockingQueue
@@ -131,7 +131,7 @@ internal class DictionaryScreen(
         }
         dialog.setContentView(frame)
         dialog.window?.let { window ->
-            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.enableStudyEdgeToEdge()
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
             ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
                 val padding = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
@@ -168,7 +168,8 @@ internal class DictionaryScreen(
             val library = snapshot
             val request = CancellationSignal().also { searchCancellation = it }
             searchWork = worker.submit {
-                val matches = library.search(entered)
+                val searchQuery = SearchQuery(entered)
+                val matches = library.search(searchQuery)
                 if (request.isCanceled) return@submit
                 val found = sources.associate { dictionary ->
                     dictionary.source to runCatching { dictionary.search(entered, request) }
@@ -177,22 +178,21 @@ internal class DictionaryScreen(
                 val definitions = found.flatMap { (source, lookup) ->
                     lookup.getOrDefault(emptyList()).map { SourcedDefinition(source, it) }
                 }
-                val merged = dictionaryResults(matches.take(50), definitions, entered)
-                val rendered = merged.map { result ->
+                val hits = rankedDictionaryResults(matches.take(50), definitions, searchQuery)
+                val rendered = hits.distinctBy { it.result.forms }.map { hit ->
+                    val result = hit.result
                     val primary = result.forms.preferred(entered)
-                    val reading = result.cards.firstOrNull()?.word?.dictionaryReading()
-                        ?: result.definitions.firstOrNull { it.entry.pinyin.isNotBlank() }?.entry?.pinyin.orEmpty()
+                    val reading = hit.reading
                     val key = dictionaryReadingKey(reading)
                     val summaries = buildList {
-                        result.cards.firstOrNull { dictionaryReadingKey(it.word.dictionaryReading()) == key }
-                            ?.let { add("Мои карточки · ${it.word.meanings.firstOrNull().orEmpty().take(80)}") }
+                        hit.card?.let { add("Мои карточки · ${searchQuery.bestMeaning(it.word.meanings).orEmpty().take(80)}") }
                         val byReading = result.definitions.filter {
                             val definitionKey = dictionaryReadingKey(it.entry.pinyin)
                             definitionKey == key || definitionKey.isEmpty()
                         }
                         byReading.distinctBy { it.source }.forEach { definition ->
                             val language = if (definition.source == OfflineDictionary.Source.CEDICT) "English" else "Русский"
-                            add("$language · ${definition.entry.meanings.firstOrNull().orEmpty().take(80)}")
+                            add("$language · ${definition.preview.orEmpty().take(80)}")
                         }
                     }
                     SearchResult((listOf("$primary — ${readingLabel(reading)}") + summaries).joinToString("\n")) {
@@ -206,7 +206,7 @@ internal class DictionaryScreen(
                     rows = rendered
                     resultAdapter.notifyDataSetChanged()
                     results.setSelection(0)
-                    if (merged.isEmpty()) status.label("Совпадений нет.", 15f)
+                    if (hits.isEmpty()) status.label("Совпадений нет.", 15f)
                     if (matches.size > 50 || found.values.any { it.getOrNull()?.size == 50 }) {
                         status.label("Уточните запрос, чтобы увидеть больше совпадений.", 14f)
                     }
@@ -332,7 +332,8 @@ internal class DictionaryScreen(
             val found = sources.associate { dictionary -> dictionary.source to runCatching {
                 dictionary.exactForms(lookupForms).map { SourcedDefinition(dictionary.source, it) }
             } }
-            val all = (seed.definitions + found.values.flatMap { it.getOrDefault(emptyList()) }).distinct()
+            val all = (seed.definitions + found.values.flatMap { it.getOrDefault(emptyList()) })
+                .distinctBy { it.source to it.entry }
             val grouped = groupDictionaryDefinitions(all)
             val resolved = if (seed.forms in grouped || seed.forms.values.size > 1) seed.forms
             else grouped.keys.singleOrNull { primary in it.values } ?: seed.forms

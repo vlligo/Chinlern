@@ -5,21 +5,30 @@ import android.view.View
 import android.widget.ListView
 import androidx.core.widget.NestedScrollView
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.NoMatchingViewException
+import androidx.test.espresso.Root
 import androidx.test.espresso.UiController
 import androidx.test.espresso.ViewInteraction
 import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions
+import androidx.test.espresso.matcher.RootMatchers
 import androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.isRoot
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withHint
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import org.hamcrest.Matcher
+import org.hamcrest.Description
+import org.hamcrest.TypeSafeMatcher
 import org.hamcrest.Matchers.allOf
 import org.hamcrest.Matchers.anyOf
+import org.junit.Assert.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** The pager keeps a second practice picker attached on the Practice page. */
 fun libraryPracticePicker(count: Int): Matcher<View> = allOf(
@@ -105,4 +114,31 @@ fun filterLibraryCards(query: String) {
 
 fun openLibraryResult(form: String) {
     waitForSearch(onView(withContentDescription("Подробнее · $form"))).perform(scrollToLibraryControl(), ViewActions.click())
+}
+
+fun ViewInteraction.inFocusedWindow(): ViewInteraction = inRoot(allOf(RootMatchers.DEFAULT,
+    object : TypeSafeMatcher<Root>() {
+        override fun describeTo(description: Description) {
+            description.appendText("a laid-out window with focus")
+        }
+
+        override fun matchesSafely(root: Root) = root.isReady && root.decorView.hasWindowFocus()
+    }))
+
+fun pressBackFromDialog() {
+    val dismissed = CountDownLatch(1)
+    onView(isRoot()).inFocusedWindow().check { view, missing ->
+        if (missing != null) throw missing
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+
+            override fun onViewDetachedFromWindow(view: View) {
+                view.removeOnAttachStateChangeListener(this)
+                dismissed.countDown()
+            }
+        })
+    }
+    // Espresso can return before the dialog's Back animation and dismissal finish.
+    pressBack()
+    assertTrue("Back did not dismiss the dialog", dismissed.await(5, TimeUnit.SECONDS))
 }

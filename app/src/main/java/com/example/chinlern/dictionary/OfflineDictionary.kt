@@ -98,10 +98,10 @@ class OfflineDictionary(context: Context, val source: Source = Source.CEDICT) {
         cancellation?.throwIfCanceled()
         database().use { db ->
             val entries = linkedMapOf<Long, Entry>()
-            fun collect(where: String, args: Array<String>, matchReading: Boolean = false): Boolean {
+            fun collect(where: String, args: Array<String>, matchReading: Boolean = false, order: String = "id"): Boolean {
                 var rowsFound = false
                 val limit = if (matchReading) "" else " LIMIT 50"
-                db.rawQuery("SELECT id,$columns FROM entries WHERE $where ORDER BY id$limit", args, cancellation).use { cursor ->
+                db.rawQuery("SELECT id,$columns FROM entries WHERE $where ORDER BY $order$limit", args, cancellation).use { cursor ->
                     while (entries.size < 50 && cursor.moveToNext()) {
                         cancellation?.throwIfCanceled()
                         rowsFound = true
@@ -116,7 +116,10 @@ class OfflineDictionary(context: Context, val source: Source = Source.CEDICT) {
             collect("simplified=? OR traditional=?", arrayOf(text, text))
             if (text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }) {
                 prefixLimit(text)?.let { end ->
-                    if (entries.size < 50) collect("(simplified>? AND simplified<?) OR (traditional>? AND traditional<?)", arrayOf(text, end, text, end))
+                    if (entries.size < 50) collect(
+                        "(simplified>? AND simplified<?) OR (traditional>? AND traditional<?)",
+                        arrayOf(text, end, text, end), order = "length(simplified), id"
+                    )
                 }
             } else {
                 val key = pinyinKey(text)
@@ -127,10 +130,32 @@ class OfflineDictionary(context: Context, val source: Source = Source.CEDICT) {
                     val tokens = if (source == Source.CEDICT) englishToken.findAll(text.lowercase(Locale.ROOT))
                         else russianToken.findAll(text.lowercase(Locale.ROOT).replace("ё", "е"))
                     val keys = tokens.map { it.value }.distinct().take(6).toList()
-                    if (keys.isNotEmpty()) collect(keys.joinToString(" AND ") { "id IN (SELECT entry_id FROM definitions WHERE token=?)" }, keys.toTypedArray())
+                    if (keys.isNotEmpty()) {
+                        // Rank all indexed candidates before taking the remaining results.
+                        val query = SearchQuery(text)
+                        val capacity = 50 - entries.size
+                        val byRelevance = SearchRelevance.entries.map { ArrayList<Pair<Long, Entry>>() }
+                        val criteria = keys.joinToString(" AND ") { "id IN (SELECT entry_id FROM definitions WHERE token=?)" }
+                        db.rawQuery("SELECT id,$columns FROM entries WHERE $criteria ORDER BY id",
+                            keys.toTypedArray(), cancellation).use { cursor ->
+                            while (cursor.moveToNext()) {
+                                cancellation?.throwIfCanceled()
+                                val id = cursor.getLong(0)
+                                if (id in entries) continue
+                                val entry = cursor.entry(1)
+                                val relevance = entry.meanings.maxOfOrNull { query.meaning(SearchQuery.normalize(it)) }
+                                    ?: SearchRelevance.NONE
+                                val bucket = byRelevance[relevance.ordinal]
+                                if (bucket.size < capacity) bucket.add(id to entry)
+                            }
+                        }
+                        byRelevance.asReversed().asSequence().flatten().take(capacity).forEach { (id, entry) ->
+                            entries[id] = entry
+                        }
+                    }
                 }
             }
-            return entries.values.take(50)
+            return entries.values.toList()
         }
     }
 

@@ -15,7 +15,7 @@ import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.hamcrest.Matchers.not
+import org.hamcrest.Matchers.startsWith
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -334,14 +334,14 @@ class ExtraStudyTest {
         }
     }
 
-    @Test fun dashboardOffersNewWordsEvenWhenEarlyPracticeIsUnavailable() {
+    @Test fun dashboardHidesNewWordsWhenAllSelectedWordsWereIntroduced() {
         val store = StudyStore(context)
         store.onboardingDone = true
         store.selectedStudyWords.forEach(store::introduce)
         store.save()
         ActivityScenario.launch(MainActivity::class.java).use {
-            onView(withText("Учить новые слова")).perform(scrollToPracticeControl())
-                .check(matches(not(isEnabled())))
+            onView(withText("Учить новые слова")).check(doesNotExist())
+            onView(withText(startsWith("Учить ещё:"))).check(doesNotExist())
             onView(withText("Практиковать знакомые слова")).check(doesNotExist())
         }
     }

@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Chinlern.LaunchPalette" parent="Theme.Chinlern">
+        <item name="android:windowBackground">@color/chinlern_launch_red</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

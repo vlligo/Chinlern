@@ -41,7 +41,8 @@ class OfflineDictionaryTest {
         assertTrue(dictionary.search("电脑").any { it.meanings.any { meaning -> "computer" in meaning } })
         for (query in listOf("dian4 nao3", "diàn nǎo", "diannao"))
             assertTrue(query, dictionary.search(query).any { it.simplified == "电脑" })
-        assertTrue(dictionary.search("computer").isNotEmpty())
+        val computers = dictionary.search("computer")
+        assertEquals(setOf("电脑", "计算机"), computers.take(2).map { it.simplified }.toSet())
         assertTrue(dictionary.search("行").filter { it.simplified == "行" }.map { it.pinyin }.distinct().size > 1)
         for (query in listOf("xing2", "xíng", "hang2")) {
             val matches = dictionary.search(query)

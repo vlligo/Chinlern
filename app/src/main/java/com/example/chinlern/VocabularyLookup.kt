@@ -1,8 +1,9 @@
 package com.example.chinlern
 
 import com.example.chinlern.dictionary.OfflineDictionary
-import java.text.Normalizer
-import java.util.Locale
+import com.example.chinlern.dictionary.SearchQuery
+import com.example.chinlern.dictionary.SearchQuery.Companion.normalize
+import com.example.chinlern.dictionary.SearchRelevance
 
 /** Immutable lookup snapshot. Deliberately independent of learning state and Android. */
 class VocabularyLookup(private val entries: List<Entry>) {
@@ -10,15 +11,18 @@ class VocabularyLookup(private val entries: List<Entry>) {
         val reference get() = com.example.chinlern.data.VocabularyReference(packId, word.id)
     }
 
+    internal data class Match(val entry: Entry, val relevance: SearchRelevance)
+
     private data class Indexed(
         val entry: Entry, val forms: Set<String>, val meanings: List<String>,
-        val readings: List<String>, val readingKey: String, val cardText: String
+        val readings: List<String>, val numbered: String, val readingKey: String, val cardText: String
     )
     private val index by lazy {
         entries.map { entry ->
             val word = entry.word
+            val reading = word.numbered.ifBlank { word.pinyin }
             Indexed(entry, word.writtenForms.map(::normalize).toSet(), word.meanings.map(::normalize),
-                listOf(word.pinyin, word.numbered).map(::normalize), OfflineDictionary.pinyinKey(word.numbered),
+                listOf(word.pinyin, word.numbered).map(::normalize), reading, OfflineDictionary.pinyinKey(reading),
                 normalize("${entry.packName} ${word.hanzi} ${word.pinyin} ${word.numbered} ${word.meanings.joinToString(" ")}"))
         }
     }
@@ -42,21 +46,25 @@ class VocabularyLookup(private val entries: List<Entry>) {
         }
     }
 
-    fun search(query: String): List<Entry> {
-        val key = normalize(query)
+    fun search(query: String): List<Entry> = search(SearchQuery(query)).map { it.entry }
+
+    internal fun search(query: SearchQuery): List<Match> {
+        val key = query.text
         if (key.isEmpty()) return emptyList()
-        val readingKey = OfflineDictionary.pinyinKey(key)
-        val toned = OfflineDictionary.hasExplicitTone(key)
-        val tonesMatched = mutableMapOf<String, Boolean>()
-        val matches = index.filter { item ->
-            key in item.cardText || item.forms.any { key in it } || item.meanings.any { key in it } ||
-                if (readingKey.isNotEmpty() && readingKey == item.readingKey) {
-                    !toned || tonesMatched.getOrPut(item.entry.word.numbered) {
-                        Answers.pinyinMatches(key, item.entry.word.numbered)
-                    }
-                } else item.readings.any { key in it }
+        return index.mapNotNull { item ->
+            val form = item.forms.maxOfOrNull(query::form) ?: SearchRelevance.NONE
+            val relevance = when {
+                form == SearchRelevance.EXACT_FORM -> form
+                key in item.readings || query.reading(item.numbered, item.readingKey) -> SearchRelevance.EXACT_TEXT
+                else -> maxOf(form, item.meanings.maxOfOrNull(query::meaning) ?: SearchRelevance.NONE, when {
+                    item.readings.any { key in it } -> SearchRelevance.PARTIAL
+                    key in item.cardText -> SearchRelevance.PACK_TEXT
+                    else -> SearchRelevance.NONE
+                })
+            }
+            if (relevance == SearchRelevance.NONE) null else Match(item.entry, relevance)
         }
-        return (matches.filter { key in it.forms } + matches.filterNot { key in it.forms }).map { it.entry }
+            .sortedByDescending { it.relevance }
     }
 
     private val progressIdentities by lazy { SharedWords.progressIdentities(entries.map { SharedWords.identity(it.word) }) }
@@ -66,7 +74,4 @@ class VocabularyLookup(private val entries: List<Entry>) {
         return entries.filter { progressIdentities[SharedWords.identity(it.word)] == identity }
             .map { it.packName }.distinct()
     }
-
-    private fun normalize(value: String) = Normalizer.normalize(value, Normalizer.Form.NFC)
-        .lowercase(Locale.ROOT).trim().replace('ё', 'е')
 }

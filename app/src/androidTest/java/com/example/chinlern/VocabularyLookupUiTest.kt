@@ -1,6 +1,9 @@
 package com.example.chinlern
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.View
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
@@ -8,6 +11,8 @@ import androidx.test.espresso.action.ViewActions.*
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.shape.MaterialShapeDrawable
 import org.hamcrest.Matchers.startsWith
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,23 +29,46 @@ class VocabularyLookupUiTest {
         store.switchPack(original)
         store.route = "words"; store.save()
         val before = store.syncSnapshot()
-        ActivityScenario.launch(MainActivity::class.java).use {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val paper = activity.getColor(R.color.chinlern_paper)
+                val menuColor = MaterialColors.getColor(
+                    activity, com.google.android.material.R.attr.colorSurfaceContainer, Color.TRANSPARENT
+                )
+                val dialogBackground = ScrollableDialogBuilder(activity).background as MaterialShapeDrawable
+                assertEquals(paper, menuColor)
+                assertEquals(paper, dialogBackground.fillColor?.defaultColor)
+            }
             filterLibraryCards("уникальный")
+            waitForSearch(onView(withContentDescription("Подробнее · 水"))).check { control, missing ->
+                if (missing != null) throw missing
+                val card = control.parent as View
+                assertEquals(Color.WHITE, (card.background as GradientDrawable).color?.defaultColor)
+            }
             openLibraryResult("水")
+            checkPaperDetails()
             onView(withText("уникальный перевод")).check(matches(isDisplayed()))
             onView(withText("CC-CEDICT · English · CC BY-SA 4.0")).perform(scrollToLibraryControl()).check(matches(isDisplayed()))
             onView(withText("Карточка · Hidden lookup")).perform(scrollToLibraryControl(), click())
+            checkPaperDetails()
             onView(withText("Заметка для поиска")).check(matches(isDisplayed()))
             onView(withText("Наборы: Hidden lookup")).check(matches(isDisplayed()))
-            pressBack()
-            pressBack()
-            librarySearchField().check(matches(withText("уникальный")))
+            pressBackFromDialog()
+            pressBackFromDialog()
+            librarySearchField().inFocusedWindow().check(matches(withText("уникальный")))
             filterLibraryCards("несуществующее")
             waitForSearchText("Совпадений нет.").check(matches(isDisplayed()))
             pressBack()
         }
         assertEquals(before, StudyStore(context).syncSnapshot())
         assertEquals(original, StudyStore(context).activePackId)
+    }
+
+    private fun checkPaperDetails() {
+        onView(withId(com.google.android.material.R.id.design_bottom_sheet)).inFocusedWindow().check { sheet, missing ->
+            if (missing != null) throw missing
+            assertEquals(0xFFF9F6EE.toInt(), (sheet.background as MaterialShapeDrawable).fillColor?.defaultColor)
+        }
     }
 
     @Test fun selectedExampleTextOpensLookupAndReturnsToOriginalDetails() {
@@ -106,12 +134,12 @@ class VocabularyLookupUiTest {
             openResult("学习 —")
             onView(withText("Карточка · Selection fixture")).perform(scrollToLibraryControl(), click())
             onView(withText("Наборы: Selection fixture")).check(matches(isDisplayed()))
-            pressBack()
-            pressBack()
-            onView(withHint("Слово или перевод")).check(matches(withText("学习")))
-            pressBack()
-            onView(withText("学习")).check(matches(isDisplayed()))
-            onView(withText("水")).check(matches(isDisplayed()))
+            pressBackFromDialog()
+            pressBackFromDialog()
+            onView(withHint("Слово или перевод")).inFocusedWindow().check(matches(withText("学习")))
+            pressBackFromDialog()
+            onView(withText("学习")).inFocusedWindow().check(matches(isDisplayed()))
+            onView(withText("水")).inFocusedWindow().check(matches(isDisplayed()))
         }
         assertEquals(before, StudyStore(context).syncSnapshot())
     }

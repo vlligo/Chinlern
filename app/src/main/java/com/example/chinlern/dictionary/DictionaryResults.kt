@@ -15,7 +15,10 @@ internal data class DictionaryForms(val simplified: String, val traditional: Str
     fun preferred(query: String) = if (query == traditional) traditional else simplified
 }
 
-internal data class SourcedDefinition(val source: OfflineDictionary.Source, val entry: OfflineDictionary.Entry) {
+internal data class SourcedDefinition(
+    val source: OfflineDictionary.Source, val entry: OfflineDictionary.Entry,
+    val preview: String? = entry.meanings.firstOrNull()
+) {
     val forms get() = DictionaryForms(entry.simplified, entry.traditional)
 }
 
@@ -68,6 +71,42 @@ internal data class DictionaryResult(
     val cards: List<VocabularyLookup.Entry>,
     val definitions: List<SourcedDefinition>
 )
+
+internal data class DictionarySearchHit(
+    val result: DictionaryResult, val card: VocabularyLookup.Entry?, val reading: String,
+    val relevance: SearchRelevance
+)
+
+internal fun rankedDictionaryResults(
+    cards: List<VocabularyLookup.Match>, definitions: List<SourcedDefinition>, query: SearchQuery
+): List<DictionarySearchHit> {
+    val cardRanks = cards.associate { it.entry.reference to it.relevance }
+    val definitionRanks = definitions.associate { it to query.definition(it.entry) }
+    val orderedDefinitions = definitions.sortedByDescending(definitionRanks::getValue)
+    return dictionaryResults(cards.map { it.entry }, orderedDefinitions, query.text).flatMap { group ->
+        val result = group.copy(definitions = group.definitions.map {
+            it.copy(preview = query.bestMeaning(it.entry.meanings))
+        })
+        val definitionRanksByReading = group.definitions.groupBy { dictionaryReadingKey(it.entry.pinyin) }
+            .mapValues { (_, entries) -> definitionRanks.getValue(entries.first()) }
+        val savedHits = group.cards.map { card ->
+            val reading = card.word.dictionaryReading()
+            val relevance = maxOf(
+                cardRanks.getValue(card.reference),
+                definitionRanksByReading[dictionaryReadingKey(reading)] ?: SearchRelevance.NONE
+            )
+            DictionarySearchHit(result, card, reading, relevance)
+        }
+        val bestDefinition = group.definitions.firstOrNull()
+        val dictionaryRank = bestDefinition?.let(definitionRanks::getValue)
+        if (bestDefinition != null && dictionaryRank != null && savedHits.none { it.relevance >= dictionaryRank }) {
+            val reading = bestDefinition.entry.pinyin.ifBlank {
+                group.definitions.firstOrNull { it.entry.pinyin.isNotBlank() }?.entry?.pinyin.orEmpty()
+            }
+            savedHits + DictionarySearchHit(result, null, reading, dictionaryRank)
+        } else savedHits
+    }.sortedWith(compareByDescending<DictionarySearchHit> { it.relevance }.thenByDescending { it.card != null })
+}
 
 internal fun dictionaryResults(
     cards: List<VocabularyLookup.Entry>, definitions: List<SourcedDefinition>, query: String

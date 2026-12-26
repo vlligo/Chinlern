@@ -24,11 +24,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.chinlern"
+        applicationId = "org.example.chinlearn"
         minSdk = 24
         targetSdk = 37
-        versionCode = 19
-        versionName = "2.9.4"
+        versionCode = 21
+        versionName = "2.9.6"
         buildConfigField("String", "SYNC_PASSWORD_SHA256", "\"$syncVerifier\"")
 
         testInstrumentationRunner = "com.example.chinlern.SafeTestRunner"
@@ -38,7 +38,6 @@ android {
         release {
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
         create("rustore") {

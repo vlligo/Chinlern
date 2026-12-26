@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
+import java.util.concurrent.Executor
 
 class Pronunciation(private val activity: Activity, private val status: (String?) -> Unit,
     private val startExternal: (Intent) -> Unit = { activity.startActivity(it) }) {
@@ -23,6 +24,7 @@ class Pronunciation(private val activity: Activity, private val status: (String?
     private var ready = false
     private var initialized = false
     private var pendingDevice: Speech? = null
+    private var sentenceRequest: Any? = null
     private var utterance: String? = null
     private var nextId = 0L
     private var closed = false
@@ -76,6 +78,36 @@ class Pronunciation(private val activity: Activity, private val status: (String?
         if (closed) return null
         stop()
         return if (provider == "hanping") requestHanping(word) else speak(Speech(word.hanzi, slow))
+    }
+
+    internal fun playSentence(
+        text: String,
+        slow: Boolean,
+        worker: Executor,
+        prepareHanping: (() -> Word?)?,
+        onFallback: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (closed) return
+        stop()
+        if (prepareHanping == null) {
+            speak(Speech(text, slow))?.let(onError)
+            return
+        }
+        val request = Any()
+        sentenceRequest = request
+        worker.execute {
+            val word = prepareHanping()
+            handler.post {
+                if (sentenceRequest !== request) return@post
+                sentenceRequest = null
+                val error = if (word != null) requestHanping(word) else {
+                    onFallback()
+                    speak(Speech(text, slow))
+                }
+                error?.let(onError)
+            }
+        }
     }
 
     internal fun playReader(text: String, hanping: Word?, slow: Boolean, listener: Playback) {
@@ -157,6 +189,7 @@ class Pronunciation(private val activity: Activity, private val status: (String?
     }
 
     fun stop() {
+        sentenceRequest = null
         pendingDevice = null
         pendingHanping?.let(handler::removeCallbacks)
         pendingHanping = null

@@ -47,7 +47,7 @@ internal object TextSync {
             }
             document.getJSONArray("annotations").rows().forEach { row ->
                 val entry = JSONObject(row.toString()).apply { remove("revision") }
-                val key = SyncSnapshot.canonical(JSONArray(listOf(spanKey(row), row.getString("packId"), row.getString("wordId"))))
+                val key = annotationKey(row)
                 revisions[row.getInt("revision") - 1].getJSONObject(ANNOTATIONS).put(key, entry)
             }
             targets?.keys()?.forEach { targetId ->
@@ -59,7 +59,8 @@ internal object TextSync {
         }
     }
 
-    fun merge(base: Map<String, String>, local: Map<String, String>, remote: Map<String, String>): Map<String, String> =
+    fun merge(base: Map<String, String>, local: Map<String, String>, remote: Map<String, String>,
+        keepLocalOrder: Boolean = false): Map<String, String> =
         (base.keys + local.keys + remote.keys).mapNotNull { id ->
             val b = base[id]
             val l = local[id]
@@ -70,12 +71,12 @@ internal object TextSync {
                 r == b -> l
                 // A deletion also removes all reading state for that text.
                 l == null || r == null -> if (b == null) l ?: r else null
-                else -> mergeDocument(b, l, r)
+                else -> mergeDocument(b, l, r, keepLocalOrder)
             }
             chosen?.let { id to it }
         }.toMap()
 
-    private fun mergeDocument(base: String?, local: String, remote: String): String {
+    private fun mergeDocument(base: String?, local: String, remote: String, keepLocalOrder: Boolean): String {
         fun revisions(text: String?) = JSONArray(text ?: "[]").rows().associateBy {
             it.getJSONObject(PLAIN).getString("syncId")
         }
@@ -83,7 +84,8 @@ internal object TextSync {
         val localRows = revisions(local)
         val remoteRows = revisions(remote)
         // Keep published revision numbers and append any unpublished revisions in their local order.
-        val merged = (remoteRows.keys + localRows.keys).map { id ->
+        val revisionIds = if (keepLocalOrder) localRows.keys + remoteRows.keys else remoteRows.keys + localRows.keys
+        val merged = revisionIds.map { id ->
             val l = localRows[id]
             val r = remoteRows[id]
             if (l == null || r == null) return@map (l ?: r)!!
@@ -98,6 +100,24 @@ internal object TextSync {
                 })
         }
         return SyncSnapshot.canonical(JSONArray(merged))
+    }
+
+    fun remapPackLinks(snapshot: Map<String, String>, packCopies: Map<String, String>): Map<String, String> {
+        if (packCopies.isEmpty()) return snapshot
+        return snapshot.mapValues { (_, data) ->
+            val rows = JSONArray(data)
+            rows.rows().forEach { row ->
+                val links = row.getJSONObject(ANNOTATIONS)
+                row.put(ANNOTATIONS, JSONObject().apply {
+                    links.keys().forEach { key ->
+                        val link = links.getJSONObject(key)
+                        packCopies[link.getString("packId")]?.let { link.put("packId", it) }
+                        put(annotationKey(link), link)
+                    }
+                })
+            }
+            SyncSnapshot.canonical(rows)
+        }
     }
 
     private fun mergeFields(base: JSONObject?, local: JSONObject, remote: JSONObject, field: String,
@@ -221,7 +241,7 @@ internal object TextSync {
                 requireQuote(text, link)
                 val range = TextLibrary.sentenceRange(text, link.getInt("start"), link.getInt("end"))
                 require(link.getString("sentence") == text.substring(range.start, range.end))
-                require(key == SyncSnapshot.canonical(JSONArray(listOf(spanKey(link), link.getString("packId"), link.getString("wordId")))))
+                require(key == annotationKey(link))
                 annotations.put(link.put("revision", number))
             }
             val recall = row.getJSONObject(RECALL)
@@ -252,6 +272,9 @@ internal object TextSync {
     private fun JSONArray.rows() = List(length(), ::getJSONObject)
 
     private fun spanKey(row: JSONObject) = "${row.getInt("start")}:${row.getInt("end")}"
+
+    private fun annotationKey(row: JSONObject) =
+        SyncSnapshot.canonical(JSONArray(listOf(spanKey(row), row.getString("packId"), row.getString("wordId"))))
 
     private fun requireQuote(text: String, row: JSONObject) {
         val start = row.getInt("start")

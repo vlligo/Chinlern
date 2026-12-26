@@ -14,6 +14,8 @@ Use paper `#F9F6EE` for the app background, white `#FFFFFF` for cards, and warm 
 
 Use the existing theme and color values when extending the app. Give each state a readable label, recognizable symbol, or accessible state so its meaning is available without relying on color alone.
 
+Use paper `#F9F6EE` for menus, dialogs, and bottom sheets, including the word details sheet opened with «Подробнее».
+
 Use white cards for correct and incorrect quiz answers. Show «✓ Верно» in a jade banner and «Неверно» in a burgundy banner, with white text. Keep the cancelled verdict neutral. Use burgundy for specific corrections and muted ink for the next-review date. Use the standard burgundy primary and pale jade secondary button fills for all quiz results.
 
 ## Minimal controls

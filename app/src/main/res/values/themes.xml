@@ -1,9 +1,39 @@
 <resources>
     <style name="Base.Theme.Chinlern" parent="Theme.Material3.Light.NoActionBar">
         <item name="colorPrimary">@color/chinlern_red</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorPrimaryInverse">@color/chinlern_blush</item>
+        <item name="colorPrimaryContainer">@color/chinlern_blush</item>
+        <item name="colorOnPrimaryContainer">@color/chinlern_red</item>
         <item name="colorSecondary">@color/chinlern_jade</item>
+        <item name="colorOnSecondary">@color/white</item>
+        <item name="colorSecondaryContainer">@color/chinlern_pale_jade</item>
+        <item name="colorOnSecondaryContainer">@color/chinlern_jade</item>
+        <item name="colorTertiary">@color/chinlern_jade</item>
+        <item name="colorOnTertiary">@color/white</item>
+        <item name="colorTertiaryContainer">@color/chinlern_reading_gold_wash</item>
+        <item name="colorOnTertiaryContainer">@color/chinlern_ink</item>
+        <item name="colorError">@color/chinlern_red</item>
+        <item name="colorOnError">@color/white</item>
+        <item name="colorErrorContainer">@color/chinlern_blush</item>
+        <item name="colorOnErrorContainer">@color/chinlern_red</item>
+        <item name="android:colorBackground">@color/chinlern_paper</item>
+        <item name="colorOnBackground">@color/chinlern_ink</item>
         <item name="colorSurface">@color/chinlern_paper</item>
+        <item name="colorOnSurface">@color/chinlern_ink</item>
+        <item name="colorSurfaceVariant">@color/chinlern_warm_border</item>
+        <item name="colorOnSurfaceVariant">@color/chinlern_muted</item>
+        <item name="colorSurfaceInverse">@color/chinlern_ink</item>
+        <item name="colorOnSurfaceInverse">@color/chinlern_paper</item>
+        <item name="colorSurfaceBright">@color/chinlern_reading_surface</item>
+        <item name="colorSurfaceDim">@color/chinlern_warm_border</item>
+        <item name="colorSurfaceContainerLowest">@color/white</item>
+        <item name="colorSurfaceContainerLow">@color/chinlern_paper</item>
+        <item name="colorSurfaceContainer">@color/chinlern_paper</item>
+        <item name="colorSurfaceContainerHigh">@color/chinlern_paper</item>
+        <item name="colorSurfaceContainerHighest">@color/chinlern_warm_border</item>
+        <item name="colorOutline">@color/chinlern_muted</item>
+        <item name="colorOutlineVariant">@color/chinlern_warm_border</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowBackground">@color/chinlern_paper</item>
@@ -16,6 +46,12 @@
     </style>
     <style name="Theme.Chinlern.Starting" parent="Theme.Chinlern.LaunchPalette">
         <item name="android:windowBackground">@drawable/launch_background</item>
+    </style>
+    <style name="ThemeOverlay.Chinlern.FloatingNavigation" parent="">
+        <item name="bottomNavigationStyle">@style/Widget.Chinlern.FloatingNavigation</item>
+    </style>
+    <style name="Widget.Chinlern.FloatingNavigation" parent="Widget.Material3.BottomNavigationView">
+        <item name="android:minHeight">48dp</item>
     </style>
     <style name="ThemeOverlay.Chinlern.ReaderMenu" parent="">
         <item name="popupMenuStyle">@style/Widget.Chinlern.ReaderMenu</item>

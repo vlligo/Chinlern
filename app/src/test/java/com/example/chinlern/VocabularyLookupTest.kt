@@ -1,5 +1,9 @@
 package com.example.chinlern
 
+import com.example.chinlern.dictionary.OfflineDictionary
+import com.example.chinlern.dictionary.SearchQuery
+import com.example.chinlern.dictionary.SourcedDefinition
+import com.example.chinlern.dictionary.rankedDictionaryResults
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -38,5 +42,34 @@ class VocabularyLookupTest {
         val extended = word.copy(hanzi = "学习者", alternatives = emptyList())
         val search = VocabularyLookup(listOf(VocabularyLookup.Entry(extended, "a", "A"), entries.first()))
         assertEquals(word, search.search("学习").first().word)
+    }
+
+    @Test fun exactTranslationsBeatIncidentalMatchesAcrossSourcesAndCardsWinTies() {
+        val direct = entries.first().copy(word = word.copy(meanings = listOf("Изучать", "учиться")))
+        val incidental = entries[1].copy(word = word.copy(hanzi = "学校", alternatives = emptyList(),
+            meanings = listOf("школа, где можно учиться")))
+        val query = SearchQuery("УЧИТЬСЯ")
+        val definitions = listOf(
+            SourcedDefinition(OfflineDictionary.Source.RU_WIKTIONARY,
+                OfflineDictionary.Entry("學生", "学生", "xue2 sheng1", listOf("тот, кто может учиться"))),
+            SourcedDefinition(OfflineDictionary.Source.RU_WIKTIONARY,
+                OfflineDictionary.Entry("學", "学", "xue2", listOf("обучаться", "учиться")))
+        )
+        val hits = rankedDictionaryResults(VocabularyLookup(listOf(incidental, direct)).search(query), definitions, query)
+        assertEquals(listOf("学习", "学", "学校", "学生"), hits.map { it.result.forms.simplified })
+        assertEquals("учиться", hits[1].result.definitions.single().preview)
+        assertEquals(listOf("обучаться", "учиться"), hits[1].result.definitions.single().entry.meanings)
+    }
+
+    @Test fun aStrongerDictionaryMatchCanOpenADifferentReadingOfASavedForm() {
+        val saved = entries.first().copy(word = word.copy(hanzi = "行", pinyin = "háng", numbered = "hang2",
+            meanings = listOf("row (go across)"), alternatives = emptyList()))
+        val query = SearchQuery("go")
+        val definition = SourcedDefinition(OfflineDictionary.Source.CEDICT,
+            OfflineDictionary.Entry("行", "行", "xing2", listOf("to go")))
+        val hits = rankedDictionaryResults(VocabularyLookup(listOf(saved)).search(query), listOf(definition), query)
+        assertEquals(listOf("xing2", "hang2"), hits.map { it.reading })
+        assertNull(hits.first().card)
+        assertEquals(saved, hits.last().card)
     }
 }

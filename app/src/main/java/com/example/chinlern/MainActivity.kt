@@ -4,13 +4,16 @@ import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.StateListAnimator
 import android.animation.ValueAnimator
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
@@ -32,7 +35,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.BackEventCompat
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -47,13 +49,15 @@ import androidx.viewpager.widget.ViewPager
 import com.example.chinlern.data.VocabularyReference
 import com.example.chinlern.dictionary.DictionaryResult
 import com.example.chinlern.dictionary.DictionaryScreen
+import com.example.chinlern.dictionary.SearchQuery
 import com.example.chinlern.dictionary.SourcedDefinition
 import com.example.chinlern.dictionary.dictionaryReadingKey
-import com.example.chinlern.dictionary.dictionaryResults
+import com.example.chinlern.dictionary.rankedDictionaryResults
 import com.example.chinlern.dictionary.readingLabel
 import com.example.chinlern.dictionary.OfflineDictionary
 import com.example.chinlern.dictionary.Pinyin
 import com.example.chinlern.texts.ReaderDialogs
+import com.example.chinlern.texts.ReaderSpeech
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.navigation.NavigationBarView
@@ -227,49 +231,86 @@ class MainActivity : AppCompatActivity() {
     }
     private val importBackupFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            val owner = profileUid
+            val owner = store
             Thread {
                 val result = runCatching {
                     val bytes = contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(LibraryBackup.MAX_BYTES + 1) }
                         ?: error("Не удалось открыть файл")
                     require(bytes.size <= LibraryBackup.MAX_BYTES) { "Файл превышает 32 МБ." }
-                    LibraryBackup.decode(bytes.toString(Charsets.UTF_8)).also { StudyStore.validateSyncPacks(it.packs) }
+                    owner.inspectBackup(bytes.toString(Charsets.UTF_8))
                 }
                 runOnUiThread {
-                    if (!isDestroyed && owner == profileUid) result.fold(::previewBackup) {
+                    if (!isDestroyed && owner === store) result.fold(::chooseBackupImport) {
                         message("Импорт не выполнен", it.message ?: "Проверьте файл резервной копии.")
                     }
                 }
             }.start()
         }
     }
+    private var backupExportProfile: String? = null
     private val exportBackupFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) try {
+            check(backupExportProfile == profileUid) { "Профиль изменился. Запустите экспорт ещё раз." }
             val snapshot = store.exportBackup().toByteArray(Charsets.UTF_8)
             Thread {
                 val result = runCatching {
                     contentResolver.openOutputStream(uri, "wt")?.use { it.write(snapshot) } ?: error("Не удалось записать файл")
                 }
                 runOnUiThread {
-                    if (!isDestroyed) result.fold({ toast("Наборы и прогресс сохранены") }, {
+                    if (!isDestroyed) result.fold({ toast("Резервная копия сохранена") }, {
                         message("Экспорт не выполнен", it.message ?: "Ошибка записи")
                     })
                 }
             }.start()
         } catch (e: Exception) { message("Экспорт не выполнен", e.message ?: "Ошибка резервной копии") }
     }
-    private fun previewBackup(data: LibraryBackup.Data) {
+    private fun chooseBackupImport(data: LibraryBackup.Data) {
+        val owner = store
+        if (data.profile == null) {
+            previewBackupMerge(data, owner)
+            return
+        }
+        ScrollableDialogBuilder(this).setTitle("Импорт резервной копии")
+            .setItems(arrayOf("Объединить данные", "Восстановить все данные")) { _, choice ->
+                if (choice == 0) previewBackupMerge(data, owner)
+                else confirmBackupRestore(data, owner)
+            }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun confirmBackupRestore(data: LibraryBackup.Data, owner: StudyStore) {
+        val syncNote = if (owner.syncAccess.enabled)
+            "\n\nПри включённой синхронизации изменения также передаются на другие устройства." else ""
+        ScrollableDialogBuilder(this).setTitle("Заменить данные профиля?")
+            .setMessage("Наборы, тексты, закладки, прогресс, незавершённое занятие и настройки текущего профиля будут заменены данными из файла.$syncNote")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Восстановить") { _, _ ->
+                try {
+                    check(owner === store) { "Профиль изменился. Откройте файл ещё раз." }
+                    closeProfileOverlays()
+                    owner.restoreBackup(data)
+                    store = StudyStore(this, profileUid)
+                    accountSync.connect()
+                    render()
+                    toast("Резервная копия восстановлена")
+                } catch (e: Exception) { message("Восстановление не выполнено", e.message ?: "Проверьте резервную копию") }
+            }.show()
+    }
+
+    private fun previewBackupMerge(data: LibraryBackup.Data, owner: StudyStore) {
         try {
-            val owner = profileUid
+            check(owner === store) { "Профиль изменился. Откройте файл ещё раз." }
             val preview = store.previewBackup(data)
+            val full = if (data.profile != null)
+                "\n\nТексты и закладки будут объединены. Настройки и занятие из файла можно восстановить через «Восстановить все данные»." else ""
             ScrollableDialogBuilder(this).setTitle("Объединить данные?")
-                .setMessage("Новых наборов: ${preview.added}. Дополнений: ${preview.updated}. Отдельных версий: ${preview.conflicts}.\n\nВерсии карточек из файла сохраняются отдельными наборами. У одинаковых карточек прогресс общий: используется последнее расписание повторений, счётчики попыток не складываются. Повторный импорт того же файла не удваивает результаты.")
+                .setMessage("Новых наборов: ${preview.added}. Дополнений: ${preview.updated}. Отдельных версий: ${preview.conflicts}.\n\nВерсии карточек из файла сохраняются отдельными наборами. У одинаковых карточек прогресс общий: используется последнее расписание повторений, счётчики попыток не складываются. Повторный импорт того же файла не удваивает результаты.$full")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Объединить") { _, _ ->
                     try {
-                        check(owner == profileUid) { "Аккаунт изменился. Откройте файл ещё раз." }
+                        check(owner === store) { "Профиль изменился. Откройте файл ещё раз." }
                         store.importBackup(data); render()
-                        toast("Наборы и прогресс объединены")
+                        toast("Данные объединены")
                     } catch (e: Exception) { message("Импорт не выполнен", e.message ?: "Данные не изменены") }
                 }.show()
         } catch (e: Exception) { message("Импорт не выполнен", e.message ?: "Проверьте резервную копию") }
@@ -277,8 +318,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_Chinlern)
         super.onCreate(savedInstanceState)
+        backupExportProfile = savedInstanceState?.getString("backupExportProfile")
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
-        enableEdgeToEdge()
+        window.enableStudyEdgeToEdge()
         profileUid = accountSync.initialProfile()
         store = StudyStore(this, profileUid)
         accountSync.connect()
@@ -300,11 +342,15 @@ class MainActivity : AppCompatActivity() {
         accountSync.start()
     }
 
-    internal fun switchAccount(nextUid: String?) {
+    private fun closeProfileOverlays() {
         dictionaryScreens.toList().asReversed().forEach(DictionaryScreen::close)
         readerDialogs?.close()
         readerDialogs = null
         libraryCardFilter = ""
+    }
+
+    internal fun switchAccount(nextUid: String?) {
+        closeProfileOverlays()
         store.save()
         profileUid = nextUid
         store = StudyStore(this, nextUid)
@@ -342,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus && ::pageHost.isInitialized) scheduleSectionWork()
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("backupExportProfile", backupExportProfile)
         if (libraryCardFilter.isNotEmpty()) {
             outState.putString("dictionaryProfile", profileUid)
             outState.putString("libraryCardFilter", libraryCardFilter)
@@ -839,11 +886,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(bodyLayer, LinearLayout.LayoutParams(-1, 0, 1f))
         bottomNavigation = null
         if (showBottomNavigation) {
-            val nav = BottomNavigationView(this).apply {
+            val nav = BottomNavigationView(androidx.appcompat.view.ContextThemeWrapper(
+                this, R.style.ThemeOverlay_Chinlern_FloatingNavigation
+            )).apply {
                 background = floatingBarBackground()
                 clipToOutline = true
                 elevation = dp(3).toFloat()
-                minimumHeight = dp(48)
                 setPadding(dp(6), dp(2), dp(6), dp(6))
                 itemIconSize = dp(22)
                 itemPaddingTop = dp(7)
@@ -1115,16 +1163,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun dashboard() {
         heading("Практика")
-        content.add(motivationCard(store.activitySummary()), 16)
         if (!store.onboardingDone) {
             val welcome = card()
-            welcome.add(label("Первое занятие", 22f, jade, true))
-            welcome.add(label("Проверьте китайский звук. Пиньинь можно вводить цифрами: shui3 = shuǐ, вода. Сначала познакомимся со словами, затем ответим на 10 вопросов.", 16f), 8)
+            welcome.add(label(getString(R.string.welcome_title), 22f, jade, true))
+            welcome.add(label(getString(R.string.welcome_overview), 16f), 8)
+            welcome.add(label(getString(R.string.welcome_audio), 16f), 8)
+            welcome.add(button(getString(R.string.welcome_audio_settings)) { openAudioSettings() }, 8)
+            welcome.add(button(getString(R.string.welcome_hanping_install)) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.embermitre.hanping.app.pro")))
+                } catch (_: ActivityNotFoundException) {
+                    toast(getString(R.string.welcome_hanping_link_unavailable))
+                }
+            }, 8)
+            welcome.add(label("Пиньинь можно вводить цифрами: shui3 = shuǐ, вода. Сначала познакомимся со словами, затем ответим на 10 вопросов.", 16f), 8)
             welcome.add(button("▶ Проверить звук: 你好") { play(Word("test", "你好", "nǐ hǎo", "ni3 hao3", listOf("привет"), emptyList())) }, 8)
             welcome.add(button("Звук слышен — начать", true) { store.audioEnabled = true; store.onboardingDone = true; startBeginner() }, 8)
             welcome.add(button("Пока без заданий на слух") { store.audioEnabled = false; store.onboardingDone = true; startBeginner() }, 8)
+            welcome.add(button(getString(R.string.welcome_skip)) {
+                store.onboardingDone = true
+                render()
+            }, 8)
             content.add(welcome, 16)
         }
+        content.add(motivationCard(store.activitySummary()), 16)
         content.add(button("Трудные слова") { chooseHardReview() }, 12)
         val packControls = if (wideContent) card() else content
         practicePicker(packControls)
@@ -1207,18 +1269,14 @@ class MainActivity : AppCompatActivity() {
     ) {
         val options = store.extraStudyOptions(writing)
         val count = options.fresh.distinctBy { it.wordId }.size
-        if (count > 0 || onDashboard) {
+        if (count > 0) {
             val title = when (count) {
-                0 -> "Учить новые слова"
                 1 -> "Учить ещё: 1 новое слово"
                 2, 3, 4 -> "Учить ещё: $count новых слова"
                 else -> "Учить ещё: $count новых слов"
             }
             target.add(button(title, primary = !onDashboard) {
                 startExtra(newWords = true, writing = writing)
-            }.apply {
-                isEnabled = count > 0
-                if (!isEnabled) ViewCompat.setStateDescription(this, "Нет новых слов среди выбранных")
             }, 12)
         }
         if (options.hasDue) {
@@ -1623,7 +1681,17 @@ class MainActivity : AppCompatActivity() {
             WordDetailsSheet.enableWordLookup(this, { vocabularySearch(it) })
         }
         val pronounce = DetailUi.icon(this@MainActivity, R.drawable.ic_speaker, "Слушать фразу") {
-            voice.play(word.copy(hanzi = source.example), "system", store.slowAudio)?.let { message("Звук недоступен", it) }
+            val prepareHanping: (() -> Word?)? = if (store.audioProvider == "hanping") {
+                val vocabulary = store.vocabularyLookup()
+                val dictionary = libraryDictionaries.first { it.source == OfflineDictionary.Source.CEDICT }
+                val prepare = { ReaderSpeech.hanpingExample(source, vocabulary, dictionary) }
+                prepare
+            } else null
+            voice.playSentence(
+                source.example, store.slowAudio, librarySearchWorker, prepareHanping,
+                onFallback = { toast("Для этого фрагмента нет полного пиньиня. Используется системный голос.") },
+                onError = { message("Звук недоступен", it) }
+            )
         }
         panel.add(WordCardUi.titleRow(label("Слово в речи", 18f, jade, true), pronounce, Gravity.CENTER_VERTICAL))
         panel.add(example, 4)
@@ -2309,28 +2377,30 @@ class MainActivity : AppCompatActivity() {
                 val vocabulary = snapshot
                 val request = CancellationSignal().also { signal = it }
                 work = librarySearchWorker.submit {
-                    val matches = vocabulary.search(query)
+                    val searchQuery = SearchQuery(query)
+                    val matches = vocabulary.search(searchQuery)
                     if (request.isCanceled) return@submit
                     val found = libraryDictionaries.map { dictionary -> runCatching {
                         dictionary.search(query, request).map { SourcedDefinition(dictionary.source, it) }
                     } }
                     if (request.isCanceled) return@submit
-                    val groups = dictionaryResults(matches, found.flatMap { it.getOrDefault(emptyList()) }, query)
+                    val hits = rankedDictionaryResults(matches, found.flatMap { it.getOrDefault(emptyList()) }, searchQuery)
                     librarySearchHandler.post {
                         if (isDestroyed || token != generation || owner !== store) return@post
-                        val missingPacks = matches.mapTo(mutableSetOf()) { it.packId } - loadedPacks.keys
+                        val missingPacks = matches.mapTo(mutableSetOf()) { it.entry.packId } - loadedPacks.keys
                         if (missingPacks.isNotEmpty()) {
                             owner.libraryPacks(missingPacks).associateByTo(loadedPacks) { it.id }
                         }
-                        val rows = groups.flatMap { result ->
-                            if (result.cards.isEmpty()) {
+                        val rows = hits.mapNotNull { hit ->
+                            val result = hit.result
+                            val card = hit.card
+                            if (card == null) {
                                 val primary = result.forms.preferred(query)
-                                val reading = result.definitions.firstOrNull { it.entry.pinyin.isNotBlank() }
-                                    ?.entry?.pinyin.orEmpty()
+                                val reading = hit.reading
                                 val word = Word("", primary, Pinyin.marked(reading), reading,
                                     emptyList(), emptyList(), alternatives = result.forms.values.filterNot { it == primary })
-                                listOf(LibraryCardResult(word, dictionary = result))
-                            } else result.cards.mapNotNull { card ->
+                                LibraryCardResult(word, dictionary = result)
+                            } else {
                                 val pack = loadedPacks[card.packId] ?: return@mapNotNull null
                                 val saved = savedEntries.getOrPut(card.reference) {
                                     LibraryEntry(pack, card.word, sharedPacks[SharedWords.identity(card.word)].orEmpty(),
@@ -2372,7 +2442,7 @@ class MainActivity : AppCompatActivity() {
             }.orEmpty()
             val userMeaning = word.meanings.joinToString(" / ").takeUnless { it.isBlank() }.orEmpty()
             val meaning = if (matching.isEmpty()) userMeaning else
-                (listOf(userMeaning) + matching.distinctBy { it.source }.mapNotNull { it.entry.meanings.firstOrNull() })
+                (listOf(userMeaning) + matching.distinctBy { it.source }.mapNotNull { it.preview })
                     .filter { it.isNotBlank() }.distinct().joinToString("\n")
             val packLabel = if (saved == null) matching.map { it.source.label }.distinct().joinToString(" / ")
                 else saved.pack.name + if (saved.sharedPacks.size > 1) "\nОбщий прогресс: ${saved.sharedPacks.joinToString(", ")}" else ""
@@ -2668,6 +2738,18 @@ class MainActivity : AppCompatActivity() {
             }.orEmpty()
         }
     }
+    private fun openAudioSettings() {
+        switchDestination("settings")
+        prepareSection("settings")
+        val scroll = sectionPages.getValue("settings").scroll
+        val source = scroll.findViewById<View>(R.id.audio_source_heading) ?: return
+        scroll.doOnPreDraw {
+            val bounds = Rect().also(source::getDrawingRect)
+            scroll.offsetDescendantRectToMyCoords(source, bounds)
+            scroll.scrollTo(0, bounds.top - dp(16))
+        }
+    }
+
     private fun settings() {
         heading("Настройки")
         content.add(button("Новых слов в день: ${store.dailyNewWords}") {
@@ -2698,9 +2780,12 @@ class MainActivity : AppCompatActivity() {
         accountSync.addCard(accountColumn)
         val backup = card()
         backup.add(label("Резервная копия", 21f, ink, true))
-        backup.add(label("В копию входят наборы, выбор слов, прогресс и расписание повторений. Файл можно перенести на другое устройство без входа в аккаунт.", 14f, muted), 10)
-        backup.add(button("Экспорт всех данных", true) { exportBackupFile.launch("chinlearn-backup.json") }, 12)
-        backup.add(button("Импорт и объединение") { importBackupFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, 8)
+        backup.add(label("В копию входят наборы, тексты, закладки, прогресс, незавершённое занятие и настройки профиля. Файл можно перенести на другое устройство без входа в аккаунт.", 14f, muted), 10)
+        backup.add(button("Экспорт всех данных", true) {
+            backupExportProfile = profileUid
+            exportBackupFile.launch("chinlearn-backup.json")
+        }, 12)
+        backup.add(button("Импорт резервной копии") { importBackupFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, 8)
         accountColumn.add(backup, 16)
         val audio = card()
         audio.add(label("Аудирование", 21f, ink, true))
@@ -2712,7 +2797,9 @@ class MainActivity : AppCompatActivity() {
             text = "Произносить слово после ответа"; textSize = 16f; setTextColor(ink); minHeight = dp(56); isChecked = store.speakAfterAnswer
             setOnCheckedChangeListener { _, checked -> store.speakAfterAnswer = checked; store.save() }
         }, 12)
-        audio.add(label("Источник произношения", 15f, muted), 16)
+        audio.add(label(getString(R.string.audio_source_heading), 15f, muted).apply {
+            id = R.id.audio_source_heading
+        }, 16)
         val group = RadioGroup(this)
         val system = RadioButton(this).apply { id = View.generateViewId(); text = "Китайский голос устройства"; minHeight = dp(52); setTextColor(ink) }
         val hanping = RadioButton(this).apply { id = View.generateViewId(); text = "Hanping (нужно установить)"; minHeight = dp(52); setTextColor(ink) }

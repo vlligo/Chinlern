@@ -9,17 +9,25 @@ import java.security.MessageDigest
 object LibraryBackup {
     const val MAX_BYTES = 32_000_000
     const val FORMAT = "chinlearn-backup"
-    data class Data(val packs: Map<String, String>, val practicePacks: Set<String>)
-    data class Merge(val packs: Map<String, String>, val added: Int, val updated: Int, val conflicts: Int)
+    data class Data(val packs: Map<String, String>, val practicePacks: Set<String>, val profile: Profile? = null)
+    data class Profile(val texts: Map<String, String>, val state: Map<String, Any>, val savedAt: Long)
+    data class Merge(val packs: Map<String, String>, val added: Int, val updated: Int, val conflicts: Int,
+        val packCopies: Map<String, String> = emptyMap())
 
     fun encode(data: Data): String {
         val packs = JSONObject()
         data.packs.forEach { (id, value) -> packs.put(id, JSONObject(value)) }
-        val result = JSONObject().put("format", FORMAT).put("version", 1)
-            .put("createdAt", System.currentTimeMillis()).put("packs", packs)
-            .put("practicePacks", JSONArray(data.practicePacks.sorted())).toString()
-        require(result.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Резервная копия превышает 32 МБ." }
-        return result
+        val result = JSONObject().put("format", FORMAT).put("version", if (data.profile == null) 1 else 2)
+            .put("createdAt", data.profile?.savedAt ?: System.currentTimeMillis()).put("packs", packs)
+            .put("practicePacks", JSONArray(data.practicePacks.sorted()))
+        data.profile?.let { profile ->
+            val texts = JSONObject()
+            profile.texts.forEach { (id, value) -> texts.put(id, JSONArray(value)) }
+            result.put("texts", texts).put("profile", JSONObject(profile.state))
+        }
+        return result.toString().also {
+            require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Резервная копия превышает 32 МБ." }
+        }
     }
 
     fun decode(text: String): Data {
@@ -27,14 +35,20 @@ object LibraryBackup {
         val tokener = JSONTokener(text.removePrefix("\uFEFF"))
         val json = tokener.nextValue() as? JSONObject ?: error("Ожидался файл резервной копии Chinlearn.")
         require(tokener.nextClean() == '\u0000') { "Лишние данные после резервной копии." }
-        require(json.getString("format") == FORMAT && json.getInt("version") == 1) { "Неподдерживаемый формат резервной копии." }
+        val version = json.getInt("version")
+        require(json.getString("format") == FORMAT && version in 1..2) { "Неподдерживаемый формат резервной копии." }
         val packs = json.getJSONObject("packs")
         val decoded = packs.keys().asSequence().associateWith { SyncSnapshot.pack(packs.getJSONObject(it)) }
         require(decoded.isNotEmpty()) { "В резервной копии нет наборов." }
         val selected = json.getJSONArray("practicePacks")
         val ids = (0 until selected.length()).map { selected.getString(it) }.toSet()
         require(ids.all { it in decoded }) { "В копии указан неизвестный набор для практики." }
-        return Data(decoded, ids)
+        val profile = if (version == 2) {
+            val texts = json.getJSONObject("texts")
+            Profile(texts.keys().asSequence().associateWith { SyncSnapshot.canonical(texts.getJSONArray(it)) },
+                BackupProfileState.decode(json.getJSONObject("profile"), decoded, ids), json.getLong("createdAt"))
+        } else null
+        return Data(decoded, ids, profile)
     }
 
     private fun same(a: Any?, b: Any?) = SyncSnapshot.canonical(a) == SyncSnapshot.canonical(b)
@@ -50,6 +64,7 @@ object LibraryBackup {
     /** Union additions. Keep local conflicting values and retain the complete incoming version as a copy. */
     fun merge(local: Map<String, String>, incoming: Map<String, String>): Merge {
         val result = local.toMutableMap()
+        val packCopies = mutableMapOf<String, String>()
         var added = 0; var updated = 0; var conflicts = 0
         incoming.toSortedMap().forEach { (id, text) ->
             val existing = local[id]
@@ -106,9 +121,10 @@ object LibraryBackup {
                 }
                 while ((copyId in result && !sameContent(result.getValue(copyId))) || copyId in incoming) { suffix++; copyId = "backup-$hash-$suffix" }
                 if (copyId !in result) { result[copyId] = copyText; conflicts++ }
+                packCopies[id] = copyId
             }
         }
         require(SyncSnapshot.encode(result).toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Объединённая библиотека превышает 32 МБ. Данные не изменены." }
-        return Merge(result, added, updated, conflicts)
+        return Merge(result, added, updated, conflicts, packCopies)
     }
 }

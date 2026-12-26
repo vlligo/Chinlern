@@ -86,7 +86,7 @@ Vocabulary and texts each have a separate 8 MB compressed / 32 MB expanded snaps
 
 ### Firebase project setup
 
-The Android application ID is `com.example.chinlern`. Place its Firebase configuration at `app/google-services.json`. Firebase client configuration identifiers are not administrative credentials, but this repository deliberately excludes the owner’s configuration. Never put a service-account private key in the Android app.
+The Android application ID is `org.example.chinlearn`. Place its Firebase configuration at `app/google-services.json`. Firebase client configuration identifiers are not administrative credentials, but this repository deliberately excludes the owner’s configuration. Never put a service-account private key in the Android app.
 
 In Firebase Console:
 
@@ -118,7 +118,7 @@ python3 tools/test_firebase_rules.py
 ```sh
 adb -s emulator-5554 shell am instrument -w \
   -e class com.example.chinlern.FirebaseSyncTest -e firebaseEmulators true \
-  com.example.chinlern.test/com.example.chinlern.SafeTestRunner
+  org.example.chinlearn.test/com.example.chinlern.SafeTestRunner
 ```
 
 If the emulator cannot reach the host through `10.0.2.2`, forward its ports with `adb -s emulator-5554 reverse tcp:9099 tcp:9099` and `adb -s emulator-5554 reverse tcp:8080 tcp:8080`, then add `-e firebaseHost 127.0.0.1` to the instrumentation command.
@@ -209,9 +209,11 @@ Validation for this update: 33 unit tests pass and Android lint reports no error
 
 ## Full backup and manual transfer
 
-Open **Настройки → Резервная копия → Экспорт всех данных** to save all packs, words, selections, progress and review schedules in one JSON file. On another device choose **Импорт и объединение**. Neither an account nor a sync password is required. This is distinct from vocabulary-only pack export.
+Open **Настройки → Резервная копия → Экспорт всех данных** to save the current profile in one JSON file. It includes vocabulary packs and selections, review schedules and progress, unfinished vocabulary exercises and answers, daily introduction history, study and reader settings, dictionary bookmarks, and saved texts with every revision, translation, annotation, reading position, pinyin choice and recall result. The separate pack export contains vocabulary only.
 
-Import unions new packs, words and nonconflicting exercise results with the local library without deleting local packs. Conflicting incoming packs are kept as **(из файла)**; identical cards then share the latest learning schedule across those packs. Attempts use maxima rather than sums because the same answer may exist on both devices. Importing the same unchanged file again does not duplicate counts or conflict copies. Imports are validated before changing data and limited to 32 MB. Account credentials, sync unlock state, device/voice settings and unfinished answers are excluded. The file contains personal learning data; share it only with intended recipients.
+Open **Импорт резервной копии → Восстановить все данные** to replace the current profile's saved data with the file. **Объединить данные** adds texts, bookmarks and vocabulary data to the existing profile and keeps its settings. Conflicting incoming packs are kept as **(из файла)** and duplicate vocabulary results use the shared review schedule without adding attempts together. Older vocabulary-and-progress backups still open in merge mode.
+
+The file is limited to 32 MB. Export and restore work offline. Android permissions, sign-in credentials and sync access belong to the receiving installation. The file contains personal learning data, including text and unfinished answers.
 
 Quiz actions stay outside the scrolling question area, above the keyboard. Text fields use neutral borders and green focus; red indicates a validation error.
 
@@ -219,7 +221,7 @@ Quiz actions stay outside the scrolling question area, above the keyboard. Text 
 
 Use Android Studio with Android SDK 37 and the checked-in Gradle wrapper. The Gradle daemon configuration requests JDK 25.
 
-1. Create your own Firebase Android app for `com.example.chinlern` and download its `google-services.json` into `app/`. This file is ignored by Git. Enable Email/Password authentication and deploy the rules described above.
+1. Create your own Firebase Android app for `org.example.chinlearn` and download its `google-services.json` into `app/`. This file is ignored by Git. Enable Email/Password authentication and deploy the rules described above.
 2. For a local sync unlock, run `python3 tools/configure_sync.py`. It asks for your chosen password without echoing it and saves only its SHA-256 verifier in ignored `sync-access.properties`. An unset verifier leaves first-time password unlocking disabled; previously unlocked accounts can still resume; local study and file backups work normally. CI may supply `CHINLEARN_SYNC_PASSWORD_SHA256` instead.
 3. Run `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`.
 
@@ -233,7 +235,7 @@ See [SECURITY.md](SECURITY.md) for the limits of the local unlock and publishing
 
 **Прогресс → Практиковать трудные слова** offers all difficult exercises, tones/pinyin, listening, meaning, or writing. The session uses up to 100 ranked exercises from the inspected pack, including mastered exercises with historical errors. Explicit focused sessions allow an early review of each selected skill once; the actual answer updates its memory state without resetting previous history. The practice pack becomes the inspected pack; checked word selections remain unchanged.
 
-Previously unattempted words appear first as a preview with characters, marked/numbered pinyin, meanings, audio, and a hint. **Настройки → Новых слов в день** selects 0, 3, 5 (default), 10, or 20. Acknowledging a preview counts the word toward the local calendar-day limit across packs. The limit applies to regular and short daily practice; explicitly chosen focused drills can bypass it. Previously attempted words remain available without consuming that limit. Preview history, daily preferences, onboarding, and sessions are local to the profile/device, not included in cloud sync or manual vocabulary/progress backups.
+Previously unattempted words appear first as a preview with characters, marked/numbered pinyin, meanings, audio, and a hint. **Настройки → Новых слов в день** selects 0, 3, 5 (default), 10, or 20. Acknowledging a preview counts the word toward the local calendar-day limit across packs. The limit applies to regular and short daily practice; explicitly chosen focused drills can bypass it. Previously attempted words remain available without consuming that limit. Preview history, daily preferences, onboarding and unfinished vocabulary sessions travel with full profile backups.
 
 **Хочу заниматься ещё** on the Practice page offers **Учить ещё: 5 новых слов** (or the number remaining) and **Практиковать знакомые слова**. Extra learning admits up to five untouched selected words beyond the daily allowance and retains normal scheduling. Familiar-word practice is available in both ordinary and writing modes even when no reviews are due: due questions have priority, then early reviews are offered once per skill in that session. A session ends after ten answers or after its selected skills have been practiced; **Ещё 10 вопросов** or another familiar-word session lets the learner continue immediately. Answers update progress normally, and reopening retains the session's mode. Daily study and older scheduled sessions retain normal due times and sibling spacing.
 

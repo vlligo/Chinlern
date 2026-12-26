@@ -3,6 +3,7 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="chinlern_paper">#F9F6EE</color>
+    <color name="chinlern_warm_border">#E7E0D1</color>
     <color name="chinlern_ink">#2B302B</color>
     <color name="chinlern_red">#9F2936</color>
     <color name="chinlern_jade">#244B44</color>

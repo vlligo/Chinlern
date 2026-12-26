@@ -20,6 +20,18 @@ class LibraryBackupTest {
         assertEquals(data, LibraryBackup.decode(LibraryBackup.encode(data)))
     }
 
+    @Test fun fullBackupRoundTripsProfileStateAndRejectsAnUnknownActivePack() {
+        val profile = LibraryBackup.Profile(emptyMap(), mapOf(
+            "activePack" to "a", "dailyNewWords" to 10, "lastPracticeAt" to 30L, "draft" to "答"
+        ), 123456L)
+        val data = LibraryBackup.Data(mapOf("a" to pack()), setOf("a"), profile)
+        val encoded = LibraryBackup.encode(data)
+        assertEquals(2, JSONObject(encoded).getInt("version"))
+        assertEquals(data, LibraryBackup.decode(encoded))
+        val invalid = JSONObject(encoded).apply { getJSONObject("profile").put("activePack", "missing") }
+        assertThrows(IllegalArgumentException::class.java) { LibraryBackup.decode(invalid.toString()) }
+    }
+
     @Test fun newPacksUnionWithoutDeletingLocal() {
         val local = mapOf("first" to pack(4))
         val result = LibraryBackup.merge(local, mapOf("second" to pack(2)))

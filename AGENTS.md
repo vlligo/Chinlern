@@ -34,7 +34,7 @@ Use the checked-in Gradle wrapper, a Java 25 Gradle daemon, and the Android SDK 
 ./gradlew :app:assembleDebugAndroidTest
 ```
 
-Use the first command for Android build, unit, and lint checks. The second builds the instrumentation APK when device tests are relevant. Run data-resetting tests only on a disposable emulator. Use `adb devices -l` to identify the target, then use `adb -s <emulator-serial>` for installation and targeted instrumentation with `com.example.chinlern.test/com.example.chinlern.SafeTestRunner`. Keep the runner's device guard in place. Use a disposable Firebase emulator project for sync integration tests, following the local emulator setup in [README.md](README.md). Report which checks ran and any that remain unverified.
+Use the first command for Android build, unit, and lint checks. The second builds the instrumentation APK when device tests are relevant. Run data-resetting tests only on a disposable emulator. Use `adb devices -l` to identify the target, then use `adb -s <emulator-serial>` for installation and targeted instrumentation with `org.example.chinlearn.test/com.example.chinlern.SafeTestRunner`. Keep the runner's device guard in place. Use a disposable Firebase emulator project for sync integration tests, following the local emulator setup in [README.md](README.md). Report which checks ran and any that remain unverified.
 
 ## Authorized phone testing
 

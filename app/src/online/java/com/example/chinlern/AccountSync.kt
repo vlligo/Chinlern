@@ -1,5 +1,8 @@
 package com.example.chinlern
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.text.InputType
 import android.view.View
 import android.widget.LinearLayout
@@ -128,6 +131,20 @@ internal class AccountSync(private val activity: MainActivity) {
             }, 8)
         }
         account.add(label("Сохраняются текущие наборы и прогресс, без постоянного журнала ответов. Без сети можно продолжать учиться. Если один набор изменился на двух устройствах, сохраняются обе версии. Незавершённый ответ и настройки голоса остаются на устройстве.", 13f, muted), 12)
+        account.add(button("Политика конфиденциальности") {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://vlligo.github.io/Chinlern/privacy-ru.html")))
+            } catch (_: ActivityNotFoundException) {
+                toast("Установите браузер, чтобы открыть страницу")
+            }
+        }, 12)
+        account.add(button("Удаление аккаунта и данных") {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://vlligo.github.io/Chinlern/privacy-ru.html#account-deletion")))
+            } catch (_: ActivityNotFoundException) {
+                toast("Для удаления аккаунта и облачных данных напишите на chinlearn@yahoo.com")
+            }
+        }, 8)
         accountColumn.add(account, 20)
     }
 

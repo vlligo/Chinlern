@@ -1,13 +1,16 @@
 package com.example.chinlern
 
+import android.view.View
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.Espresso.pressBack
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.chinlern.data.ProfileStorage
+import org.hamcrest.Matchers.allOf
 import org.hamcrest.Matchers.startsWith
 import org.junit.Assert.*
 import org.junit.Test
@@ -23,22 +26,22 @@ class DictionaryScreenTest {
             openLibraryResult("行")
             waitForSearchText("Выбрать чтение").perform(scrollToLibraryControl(), click())
             onView(withText("xíng")).perform(click())
-            onView(withText("В закладки")).perform(scrollToLibraryControl(), click())
-            onView(withText("Убрать закладку")).check(matches(isDisplayed()))
+            activateDialogButton("В закладки")
+            waitForSearch(onView(withText("Убрать закладку")).inFocusedWindow()).check(matches(isDisplayed()))
             assertEquals("xing2", StudyStore(context).dictionaryBookmarks.all().single().pinyin)
-            pressBack()
-            librarySearchField().check(matches(withText("行")))
+            pressBackFromDialog()
+            librarySearchField().inFocusedWindow().check(matches(withText("行")))
 
             activity.recreate()
-            librarySearchField().check(matches(withText("行")))
+            librarySearchField().inFocusedWindow().check(matches(withText("行")))
             openLibraryResult("行")
             onView(withContentDescription("Закладки")).perform(scrollToLibraryControl(), click())
             onView(withText(startsWith("行 · xíng"))).perform(click())
             onView(withText("xíng")).check(matches(isDisplayed()))
-            onView(withText("Убрать закладку")).perform(scrollToLibraryControl(), click())
+            activateDialogButton("Убрать закладку")
             onView(withContentDescription("Закрыть")).check(matches(isCompletelyDisplayed())).perform(click())
-            pressBack()
-            librarySearchField().check(matches(withText("行")))
+            pressBackFromDialog()
+            librarySearchField().inFocusedWindow().check(matches(withText("行")))
         }
         val restored = StudyStore(context)
         assertTrue(restored.dictionaryBookmarks.all().isEmpty())
@@ -56,7 +59,7 @@ class DictionaryScreenTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             openAndSearch("圖書館")
             openLibraryResult("圖書館")
-            onView(withText("图书馆 / 圖書館")).check(matches(isDisplayed()))
+            waitForSearch(onView(withText("图书馆 / 圖書館")).inFocusedWindow()).check(matches(isDisplayed()))
             onView(withText("túshūguǎn")).check(matches(isDisplayed()))
 
             fun chooseMeaning() {
@@ -68,13 +71,13 @@ class DictionaryScreenTest {
             onView(withHint("Иероглифы")).check(matches(withText("圖書館")))
             onView(withHint("Переводы / синонимы · через ;")).check(matches(withText("library")))
             onView(withHint("Пиньинь с диакритикой")).check(matches(withText("túshūguǎn")))
-            onView(withText("Сохранить")).perform(click())
-            onView(withText("图书馆 / 圖書館")).check(matches(isDisplayed()))
+            activateDialogButton("Сохранить")
+            waitForSearch(onView(withText("图书馆 / 圖書館")).inFocusedWindow()).check(matches(isDisplayed()))
             onView(withText("Карточка · Dictionary target")).perform(scrollToLibraryControl()).check(matches(isDisplayed()))
             chooseMeaning()
-            onView(withText("Сохранить")).perform(click())
-            pressBack()
-            librarySearchField().check(matches(withText("圖書館")))
+            activateDialogButton("Сохранить")
+            pressBackFromDialog()
+            librarySearchField().inFocusedWindow().check(matches(withText("圖書館")))
             openLibraryResult("圖書館")
             waitForSearchText("Карточка · Dictionary target").perform(scrollToLibraryControl()).check(matches(isDisplayed()))
             onView(withText("Викисловарь · Русский · CC BY-SA 4.0")).perform(scrollToLibraryControl()).check(matches(isDisplayed()))
@@ -96,6 +99,19 @@ class DictionaryScreenTest {
     private fun openAndSearch(query: String) {
         onView(withText("Открыть словарь")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
         filterLibraryCards(query)
+    }
+
+    private fun activateDialogButton(text: String) {
+        waitForSearch(onView(withText(text)).inFocusedWindow()).perform(scrollToLibraryControl(), object : ViewAction {
+            override fun getDescription() = "activate the dialog button"
+            override fun getConstraints() = allOf(isDisplayed(), isEnabled(), isClickable())
+            override fun perform(controller: UiController, view: View) {
+                // Invoke the button on the UI thread after the window gains focus.
+                // A coordinate tap can miss while the dialog is still moving.
+                assertTrue(view.performClick())
+                controller.loopMainThreadUntilIdle()
+            }
+        })
     }
 
     @Test fun searchesInRussianAndOpensTheWiktionaryArticle() {

@@ -10,7 +10,6 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import com.example.chinlern.Fsrs
@@ -19,6 +18,7 @@ import com.example.chinlern.StudyLayout
 import com.example.chinlern.WordCardUi
 import com.example.chinlern.WordCardUi.append
 import com.example.chinlern.ScrollableDialogBuilder
+import com.example.chinlern.enableStudyEdgeToEdge
 import com.example.chinlern.withDragScrollbar
 import java.text.DateFormat
 import java.util.Date
@@ -137,7 +137,7 @@ internal class TextRecallDialogs(
         page.addView(scroll.withDragScrollbar(), LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(page)
         dialog.window?.let { window ->
-            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.enableStudyEdgeToEdge()
             ViewCompat.setOnApplyWindowInsetsListener(page) { view, insets ->
                 val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)

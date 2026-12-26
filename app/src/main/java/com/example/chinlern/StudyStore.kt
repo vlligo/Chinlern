@@ -173,7 +173,7 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         }.toMutableSet()
         encodedVocabulary?.second?.let(current::add)
         decodedVocabulary.keys.retainAll(current)
-        decodeWords(text)
+        decodeWords(text).map(StarterVocabulary::withExample)
     }
 
     private var encodedSyncBase: Pair<Map<String, String>, String>? = null
@@ -1119,22 +1119,30 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         route = if (affectsPractice && previousRoute == "quiz") "learn" else previousRoute
         save()
     }
-    fun exportBackup(): String = LibraryBackup.encode(LibraryBackup.Data(syncSnapshot(), practicePackIds.toSet()))
+    fun exportBackup(): String = LibraryBackup.encode(LibraryBackup.Data(syncSnapshot(), practicePackIds.toSet(),
+        LibraryBackup.Profile(savedTextSyncSnapshot(), BackupProfileState.snapshot(prefs), clock())))
 
-    fun inspectBackup(text: String): LibraryBackup.Data = LibraryBackup.decode(text).also {
-        validateSyncPacks(it.packs)
-    }
+    fun inspectBackup(text: String): LibraryBackup.Data = LibraryBackup.decode(text).also(::validateBackup)
 
     fun previewBackup(data: LibraryBackup.Data): LibraryBackup.Merge {
-        validateSyncPacks(data.packs)
+        validateBackup(data)
         return LibraryBackup.merge(syncSnapshot(), data.packs).also { validateSyncPacks(it.packs) }
     }
 
     fun importBackup(data: LibraryBackup.Data): LibraryBackup.Merge {
-        val merged = previewBackup(data) // All validation completes before changing persistent data.
+        val merged = previewBackup(data)
         val current = syncSnapshot()
+        val editor = prefs.edit()
+        data.profile?.let { profile ->
+            val localTexts = savedTextSyncSnapshot()
+            val incoming = TextSync.remapPackLinks(profile.texts, merged.packCopies)
+            val mergedTexts = TextSync.merge(emptyMap(), localTexts, incoming, keepLocalOrder = true)
+            if (mergedTexts != localTexts) TextSync.stage(editor, localTexts.keys, mergedTexts)
+            (profile.state[DictionaryBookmarks.KEY] as? String)?.let { dictionaryBookmarks.stageMerge(editor, it) }
+        }
         if (merged.packs == current) {
             val selection = practicePackIds + data.practicePacks.filter { it in merged.packs && !isPackHidden(it) }
+            editor.apply()
             if (selection != practicePackIds) choosePracticePacks(selection)
             return merged
         }
@@ -1152,8 +1160,40 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
         clearQuestion()
         if (route == "quiz") route = "learn"
         // Cloud baseline and authentication remain untouched; this is an ordinary local edit.
-        save()
+        save(editor)
         return merged
+    }
+
+    /** Replace portable data in a single transaction. The caller reopens the store after success. */
+    internal fun restoreBackup(data: LibraryBackup.Data) {
+        validateBackup(data)
+        val profile = requireNotNull(data.profile)
+        val activeId = profile.state.getValue("activePack") as String
+        val active = JSONObject(data.packs.getValue(activeId))
+        val editor = prefs.edit()
+        libraryRepository.stage(editor, data.packs)
+        TextSync.stage(editor, savedTextSyncSnapshot().keys, profile.texts)
+        BackupProfileState.stage(editor, profile.state)
+        val savedSession = JSONObject(profile.state["shortSession"] as? String ?: "{}")
+        if (savedSession.optBoolean("active") || "current" in profile.state) {
+            // Time spent with a backup file in storage should not expire its saved question.
+            val now = clock()
+            val until = savedSession.optLong("until")
+            if (until > 0) {
+                val remaining = (until - profile.savedAt).coerceIn(0L, 300_000L)
+                savedSession.put("until", now + remaining)
+                editor.putString("shortSession", savedSession.toString())
+            }
+            editor.putLong("lastPracticeAt", now).putString("practiceDay", today())
+        }
+        editor.putStringSet("practicePacks", data.practicePacks)
+            .putString("words", active.getString("words"))
+            .putStringSet("selected", active.getJSONArray("selected").strings().toSet())
+            .putString("progress", active.getJSONObject("progress").toString())
+            .putInt("step", active.getInt("step"))
+        // The backup already uses the current card and introduction identities.
+        editor.putInt("sharedWordsVersion", 1).putBoolean("equivalentGlossProgress", true)
+        check(editor.commit())
     }
 
     fun exportPack(): String = JSONObject(encodeWords(words)).put("name", packName).toString(2)
@@ -1346,6 +1386,15 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
             return profile
         }
 
+        internal fun validateBackup(data: LibraryBackup.Data) {
+            validateSyncPacks(data.packs)
+            data.profile?.let { profile ->
+                require(profile.savedAt >= 0)
+                BackupProfileState.decode(JSONObject(profile.state), data.packs, data.practicePacks)
+                TextSync.validate(profile.texts)
+            }
+        }
+
         fun validateSyncPacks(packs: Map<String, String>) {
             require(packs.isNotEmpty()) { "Облачная библиотека пуста." }
             packs.forEach { (id, text) ->
@@ -1442,23 +1491,6 @@ class StudyStore(context: Context, userId: String? = null, private val clock: ()
                 .put("hint", w.hint).put("alternatives", JSONArray(w.alternatives))
                 .put("example", w.example).put("examplePinyin", w.examplePinyin).put("exampleTranslation", w.exampleTranslation)
         })).toString(2)
-        val seedJson = """[
-          {"id":"water","hanzi":"水","pinyin":"shuǐ","numbered":"shui3","meanings":["вода"],"distractors":["永","冰","泳","求"],"hint":"水 — вода. У 永 есть дополнительная точка сверху.","example":"给我一杯水，好吗？","examplePinyin":"Gěi wǒ yì bēi shuǐ, hǎo ma?","exampleTranslation":"Можно мне стакан воды?"},
-          {"id":"fire","hanzi":"火","pinyin":"huǒ","numbered":"huo3","meanings":["огонь","пламя"],"distractors":["人","大","灭","犬"],"hint":"Две боковые черты напоминают языки пламени.","example":"快把火关了！","examplePinyin":"Kuài bǎ huǒ guān le!","exampleTranslation":"Скорее выключи огонь!"},
-          {"id":"tree","hanzi":"木","pinyin":"mù","numbered":"mu4","meanings":["дерево","древесина"],"distractors":["本","末","未","术"],"hint":"Ствол и ветви. У 本 есть дополнительная черта у корня.","example":"这张桌子是木头做的。","examplePinyin":"Zhè zhāng zhuōzi shì mùtou zuò de.","exampleTranslation":"Этот стол сделан из дерева."},
-          {"id":"person","hanzi":"人","pinyin":"rén","numbered":"ren2","meanings":["человек","люди"],"distractors":["入","八","大","个"],"hint":"人 и 入 похожи: обращайте внимание на соединение черт сверху.","example":"这里人很多。","examplePinyin":"Zhèlǐ rén hěn duō.","exampleTranslation":"Здесь много людей."},
-          {"id":"mouth","hanzi":"口","pinyin":"kǒu","numbered":"kou3","meanings":["рот"],"distractors":["日","回","田","目"],"hint":"Внутри 口 нет черт.","example":"请张开口。","examplePinyin":"Qǐng zhāngkāi kǒu.","exampleTranslation":"Пожалуйста, откройте рот."},
-          {"id":"sun","hanzi":"日","pinyin":"rì","numbered":"ri4","meanings":["солнце","день"],"distractors":["目","曰","白","田"],"hint":"Одна горизонтальная черта внутри; у 目 их две.","example":"今天是几月几日？","examplePinyin":"Jīntiān shì jǐ yuè jǐ rì?","exampleTranslation":"Какое сегодня число?"},
-          {"id":"moon","hanzi":"月","pinyin":"yuè","numbered":"yue4","meanings":["луна","месяц"],"distractors":["目","用","日","且"],"hint":"月 означает и луну, и календарный месяц.","example":"你几月来？","examplePinyin":"Nǐ jǐ yuè lái?","exampleTranslation":"В каком месяце ты приедешь?"},
-          {"id":"mountain","hanzi":"山","pinyin":"shān","numbered":"shan1","meanings":["гора","горы"],"distractors":["出","仙","凶","屮"],"hint":"Три вершины, средняя выше остальных.","example":"周末去爬山吧。","examplePinyin":"Zhōumò qù pá shān ba.","exampleTranslation":"Давай на выходных сходим в горы."},
-          {"id":"big","hanzi":"大","pinyin":"dà","numbered":"da4","meanings":["большой","крупный","большая","большое"],"distractors":["太","天","犬","夫"],"hint":"Человек с раскинутыми руками. У 太 есть точка.","example":"这件太大了。","examplePinyin":"Zhè jiàn tài dà le.","exampleTranslation":"Эта вещь слишком большая."},
-          {"id":"small","hanzi":"小","pinyin":"xiǎo","numbered":"xiao3","meanings":["маленький","малый","небольшой","маленькая","маленькое"],"distractors":["少","水","木","尔"],"hint":"У 少 есть дополнительная наклонная черта снизу.","example":"有小一点的吗？","examplePinyin":"Yǒu xiǎo yìdiǎn de ma?","exampleTranslation":"Есть поменьше?"},
-          {"id":"woman","hanzi":"女","pinyin":"nǚ","numbered":"nü3","meanings":["женщина","женский"],"distractors":["文","母","安","汝"],"hint":"При вводе можно писать nǚ, nü3, nv3 или nu:3.","example":"她是我们的女老师。","examplePinyin":"Tā shì wǒmen de nǚ lǎoshī.","exampleTranslation":"Она наша учительница."},
-          {"id":"child","hanzi":"子","pinyin":"zǐ","numbered":"zi3","meanings":["ребенок","дитя","сын"],"distractors":["孑","了","字","予"],"hint":"В 子 длинная горизонтальная черта пересекает середину.","example":"他们是父子。","examplePinyin":"Tāmen shì fùzǐ.","exampleTranslation":"Они отец и сын."},
-          {"id":"good","hanzi":"好","pinyin":"hǎo","numbered":"hao3","meanings":["хороший","хорошо","хорошая","хорошее"],"distractors":["妈","她","如","妹"],"hint":"В этой карточке 好 читается hǎo: хороший. Справа — 子.","example":"这个办法很好。","examplePinyin":"Zhège bànfǎ hěn hǎo.","exampleTranslation":"Это очень хороший способ."},
-          {"id":"china","hanzi":"中国","pinyin":"Zhōngguó","numbered":"zhong1 guo2","meanings":["китай"],"distractors":["中园","串国","忠国","申国"],"hint":"中 — середина; 国 — страна. Используем упрощённое 国 (традиционное 國).","example":"我在中国学中文。","examplePinyin":"Wǒ zài Zhōngguó xué Zhōngwén.","exampleTranslation":"Я учу китайский в Китае."},
-          {"id":"student","hanzi":"学生","pinyin":"xuésheng","numbered":"xue2 sheng5","meanings":["ученик","ученица","студент","студентка","учащийся"],"distractors":["学牛","字生","学王","宇生"],"hint":"В этом слове второй слог нейтральный: xuésheng. У 生 на одну черту больше, чем у 牛.","example":"你也是学生吗？","examplePinyin":"Nǐ yě shì xuésheng ma?","exampleTranslation":"Ты тоже учишься?"},
-          {"id":"hello","hanzi":"你好","pinyin":"nǐ hǎo","numbered":"ni3 hao3","meanings":["привет","здравствуйте","здравствуй"],"distractors":["你妤","他好","你妈","妳好"],"alternatives":["妳好"],"hint":"Словарные тоны: 3 + 3. В связной речи первый третий тон обычно звучит как второй.","example":"你好，请问车站在哪儿？","examplePinyin":"Nǐ hǎo, qǐngwèn chēzhàn zài nǎr?","exampleTranslation":"Здравствуйте, подскажите, где остановка?"}
-        ]"""
+        val seedJson get() = StarterVocabulary.json
     }
 }

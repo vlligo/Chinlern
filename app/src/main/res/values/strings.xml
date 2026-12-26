@@ -1,5 +1,14 @@
 <resources>
     <string name="app_name">Chinlearn</string>
+    <item type="id" name="audio_source_heading" />
+    <string name="audio_source_heading">Источник произношения</string>
+    <string name="welcome_title">Добро пожаловать в Chinlearn</string>
+    <string name="welcome_overview">Учите китайские слова, тренируйте произношение и письмо, читайте свои тексты. В разделе «Прогресс» можно посмотреть результаты занятий.</string>
+    <string name="welcome_audio">Источник произношения можно выбрать в разделе «Настройки» → «Аудирование». Доступны китайский голос устройства и Hanping. Для озвучки через Hanping установите отдельно словарь Hanping Chinese Dictionary.</string>
+    <string name="welcome_audio_settings">Выбрать источник произношения</string>
+    <string name="welcome_hanping_install">Hanping в Google Play</string>
+    <string name="welcome_hanping_link_unavailable">Не удалось открыть ссылку. Найдите Hanping Chinese Dictionary в Google Play.</string>
+    <string name="welcome_skip">Пропустить знакомство</string>
     <string name="scrollbar_accessibility_label">Положение прокрутки</string>
     <string name="reader_sentence_practice">Чтение по предложениям</string>
     <string name="reader_sentence_position">Предложение %1$d из %2$d</string>

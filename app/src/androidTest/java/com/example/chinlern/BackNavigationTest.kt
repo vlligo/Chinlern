@@ -31,8 +31,6 @@ class BackNavigationTest {
     private fun store(activity: MainActivity) = field(activity, "store") as StudyStore
     private fun host(activity: MainActivity) = field(activity, "pageHost") as SectionSwipeLayout
     private fun page(activity: MainActivity) = field(activity, "pageFrame") as View
-    private fun render(activity: MainActivity) = MainActivity::class.java.getDeclaredMethod("render")
-        .apply { isAccessible = true }.invoke(activity)
     private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
     private fun event(progress: Float, edge: Int = BackEventCompat.EDGE_LEFT) = BackEventCompat(0f, 300f, progress, edge)
@@ -168,7 +166,7 @@ class BackNavigationTest {
                 assertEquals(question, data.current)
                 assertEquals("unfinished", data.draft)
                 assertEquals(before, data.syncSnapshot())
-                data.route = "quiz"; render(it)
+                data.route = "quiz"; it.render()
             }
             settled(scenario)
             scenario.onActivity {
@@ -231,7 +229,7 @@ class BackNavigationTest {
                     host(it).setCurrentItem(3, false)
                     started = SystemClock.elapsedRealtimeNanos()
                     // Reproduce the previous Back handler in the same build and fixture.
-                    store(it).route = "learn"; render(it)
+                    store(it).route = "learn"; it.render()
                     if (iteration > 0) rebuild += (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
                 }
                 settled(scenario)

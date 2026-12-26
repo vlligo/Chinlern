@@ -7,7 +7,7 @@
   "client": [{
     "client_info": {
       "mobilesdk_app_id": "1:123456789012:android:0000000000000000",
-      "android_client_info": {"package_name": "com.example.chinlern"}
+      "android_client_info": {"package_name": "org.example.chinlearn"}
     },
     "api_key": [{"current_key": "FAKE_KEY_FOR_BUILD_ONLY_DO_NOT_USE"}]
   }],

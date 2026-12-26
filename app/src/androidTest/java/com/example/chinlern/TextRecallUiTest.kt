@@ -31,7 +31,7 @@ class TextRecallUiTest {
             onView(withContentDescription("Действия с текстом")).perform(click())
             onView(withText("Учить фрагмент")).perform(click())
             onView(withText("Фрагмент для запоминания")).check(matches(isDisplayed()))
-            onView(withText(first)).check(matches(isDisplayed()))
+            onView(withText(first + second)).check(matches(isDisplayed()))
             onView(withText("Сохранить фрагмент")).perform(click())
             onView(withText(first)).check(matches(isDisplayed()))
             onView(withText("Скрыть текст")).perform(scrollToLibraryControl(), click())

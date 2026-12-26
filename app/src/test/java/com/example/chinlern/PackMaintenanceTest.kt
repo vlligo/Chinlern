@@ -1,5 +1,6 @@
 package com.example.chinlern
 
+import com.example.chinlern.texts.ReaderSpeech
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -26,7 +27,31 @@ class PackMaintenanceTest {
         assertEquals(listOf(example), StudyStore.decodeWords(StudyStore.encodeWords(listOf(example))))
         val legacy = """[{"hanzi":"水","pinyin":"shuǐ","numbered":"shui3","meanings":["вода"]}]"""
         assertTrue(StudyStore.decodeWords(legacy).single().example.isEmpty())
-        assertTrue(StudyStore.decodeWords(StudyStore.seedJson).all { it.hanzi in it.example && it.exampleTranslation.isNotBlank() })
+    }
+
+    @Test fun everyStarterExampleHasCompleteMatchingPinyinAndTranslation() {
+        for (word in StudyStore.decodeWords(StudyStore.seedJson)) {
+            assertTrue(word.id, word.hanzi in word.example)
+            assertTrue(word.id, word.hint.isNotBlank() && word.exampleTranslation.isNotBlank())
+            val hanzi = word.example.replace(Regex("[^\\p{IsHan}]"), "")
+            val marked = word.examplePinyin.replace(Regex("\\p{P}+"), " ")
+            val numbered = requireNotNull(StarterVocabulary.exampleReading(word)) { word.id }
+            assertTrue(word.id, Answers.pinyinMatches(marked, numbered))
+            assertNotNull(word.id, ReaderSpeech.hanpingWord(hanzi, numbered))
+        }
+    }
+
+    @Test fun legacyStarterExamplesPreservePersonalEdits() {
+        val legacy = water.copy(meanings = listOf("вода", "водичка"), hint = "Моя заметка")
+        val filled = StarterVocabulary.withExample(legacy)
+        assertEquals("Gěi wǒ yì bēi shuǐ, hǎo ma?", filled.examplePinyin)
+        assertEquals(legacy, filled.copy(example = "", examplePinyin = "", exampleTranslation = ""))
+        val custom = filled.copy(example = "我喝水。", examplePinyin = "Wǒ hē shuǐ.", exampleTranslation = "Я пью воду.")
+        val otherSense = legacy.copy(meanings = listOf("река"))
+        val otherCard = legacy.copy(id = "my-water")
+        for (word in listOf(custom, otherSense, otherCard)) {
+            assertEquals(word, StarterVocabulary.withExample(word))
+        }
     }
 
     @Test(expected = IllegalArgumentException::class) fun partialExampleIsRejected() {
